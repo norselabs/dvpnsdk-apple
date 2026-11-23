@@ -37,4 +37,18 @@ struct HandshakeProbeTests {
     func configurationWithoutPeerIsPending() {
         #expect(TunnelContainer.handshakeProbe(runtimeConfiguration: "private_key=00\nlisten_port=0\n") == .pending)
     }
+
+    /// After a network change only a handshake made since counts, to the nanosecond the engine reports. Received
+    /// bytes add up over the whole session, so they say nothing about the new network.
+    @Test
+    func sinceADateOnlyALaterHandshakeCounts() {
+        let since = Date(timeIntervalSince1970: 1_790_000_050.5)
+        let later = peer + "\nlast_handshake_time_sec=1790000050\nlast_handshake_time_nsec=700000000\nrx_bytes=188\n"
+        let earlier = peer + "\nlast_handshake_time_sec=1790000050\nlast_handshake_time_nsec=100000000\nrx_bytes=188\n"
+        let none = peer + "\nlast_handshake_time_sec=0\nrx_bytes=188\n"
+
+        #expect(TunnelContainer.handshakeProbe(runtimeConfiguration: later, since: since) == .completed)
+        #expect(TunnelContainer.handshakeProbe(runtimeConfiguration: earlier, since: since) == .pending)
+        #expect(TunnelContainer.handshakeProbe(runtimeConfiguration: none, since: since) == .pending)
+    }
 }

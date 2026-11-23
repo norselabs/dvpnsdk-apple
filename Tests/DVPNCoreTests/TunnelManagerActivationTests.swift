@@ -367,14 +367,240 @@ struct TunnelManagerActivationTests {
         }
     }
 
-    /// A manager over a service of fake profiles that report their status changes to it.
-    private func makeManager(_ profiles: [FakeTunnelProfile]) -> (TunnelManager, TunnelsService) {
+    /// A manager over a service of fake profiles that report their status changes to it. Every wait runs on `clock`:
+    /// at once by default, never by itself on a `ParkedClock`.
+    private func makeManager(
+        _ profiles: [FakeTunnelProfile],
+        clock: any Clock<Duration> = StepClock()
+    ) -> (TunnelManager, TunnelsService) {
         let store = FakeTunnelProfileStore()
         store.profiles = profiles
-        let service = TunnelsService(tunnelProviders: profiles, store: store, clock: StepClock())
+        let service = TunnelsService(tunnelProviders: profiles, store: store, clock: clock)
         profiles.forEach { $0.onStatusChange = { [weak service] in service?.profileStatusDidChange($0) } }
         let manager = TunnelManager(settings: FakeTunnelSettings(), configuration: configuration)
         manager.attach(service)
         return (manager, service)
+    }
+}
+
+// MARK: - Cancel
+
+/// Cancel reaches a start at every step: the start stops what it began, turns on-demand off, sends no error on the
+/// event stream and throws `.cancelled`, so a caller that cancelled never hears of a failure afterwards. A cancel is
+/// not a failure, so the provider is not asked to write its log file. On the parked clock no wait ends by itself.
+extension TunnelManagerActivationTests {
+    @Test(.timeLimit(.minutes(1)))
+    func cancellingAStartThatIsStillConnectingStopsItQuietly() async throws {
+        let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
+        // The system reports a stop's end after the stop call returns, as NetworkExtension does.
+        profile.reportsStopLater = true
+        profile.isOnDemandEnabled = true
+        profile.startOutcomes = [.stayConnecting]
+        let (manager, service) = makeManager([profile], clock: ParkedClock())
+        let tunnel = try #require(service.tunnels.first)
+        let log = TunnelEventLog(manager)
+        let (attempts, attempted) = AsyncStream<Void>.makeStream()
+        profile.onStart = { attempted.yield() }
+
+        let start = Task { try await manager.activate(tunnel, in: service) }
+        var attemptsSeen = attempts.makeAsyncIterator()
+        _ = await attemptsSeen.next()
+        start.cancel()
+
+        await #expect(throws: TunnelsServiceError.cancelled) { try await start.value }
+        #expect(profile.stops == 1)
+        #expect(!profile.isOnDemandEnabled)
+        #expect(tunnel.status == .disconnected)
+        #expect(!profile.messages.contains(ExtensionLogFile.failedStopNotice))
+        #expect(await log.errors().isEmpty)
+    }
+
+    /// The handshake wait ends on a cancel too: its poll sleeps on the clock and would otherwise go round until its
+    /// deadline, then report `handshakeTimedOut` after the caller cancelled.
+    @Test(.timeLimit(.minutes(1)))
+    func cancellingAStartThatWaitsForTheHandshakeStopsItQuietly() async throws {
+        let profile = FakeTunnelProfile(name: "WireGuard", providerBundleID: "com.example.vpn.wireguard-ne")
+        // The system reports a stop's end after the stop call returns, as NetworkExtension does.
+        profile.reportsStopLater = true
+        profile.isOnDemandEnabled = true
+        profile.messageAnswer = Data("public_key=abc\nlast_handshake_time_sec=0\nrx_bytes=0\n".utf8)
+        let (manager, service) = makeManager([profile], clock: ParkedClock())
+        let tunnel = try #require(service.tunnels.first)
+        let log = TunnelEventLog(manager)
+        let (probes, probed) = AsyncStream<Void>.makeStream()
+        profile.onMessage = { probed.yield() }
+
+        let start = Task { try await manager.activate(tunnel, in: service) }
+        var probesSeen = probes.makeAsyncIterator()
+        _ = await probesSeen.next()
+        start.cancel()
+
+        await #expect(throws: TunnelsServiceError.cancelled) { try await start.value }
+        #expect(profile.stops == 1)
+        #expect(!profile.isOnDemandEnabled)
+        #expect(tunnel.status == .disconnected)
+        #expect(await log.errors().isEmpty)
+    }
+
+    /// A stop while a start is under way ends that start the same way, for a caller that stops rather than cancels.
+    @Test(.timeLimit(.minutes(1)))
+    func aStopDuringAStartEndsTheStartQuietly() async throws {
+        let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
+        profile.isOnDemandEnabled = true
+        profile.startOutcomes = [.stayConnecting]
+        let (manager, service) = makeManager([profile], clock: ParkedClock())
+        let tunnel = try #require(service.tunnels.first)
+        let log = TunnelEventLog(manager)
+        let (attempts, attempted) = AsyncStream<Void>.makeStream()
+        profile.onStart = { attempted.yield() }
+
+        let start = Task { try await manager.activate(tunnel, in: service) }
+        var attemptsSeen = attempts.makeAsyncIterator()
+        _ = await attemptsSeen.next()
+        try await manager.stop()
+
+        await #expect(throws: TunnelsServiceError.cancelled) { try await start.value }
+        #expect(profile.stops == 1)
+        #expect(!profile.isOnDemandEnabled)
+        #expect(tunnel.status == .disconnected)
+        #expect(await log.errors().isEmpty)
+    }
+
+    /// A cancel that comes while the profile is being saved starts nothing, and turns off the on-demand the save turned
+    /// on, so the system does not start the tunnel by itself.
+    @Test(.timeLimit(.minutes(1)))
+    func aStartCancelledWhileItSavesTheProfileStartsNothing() async throws {
+        try await withConfigurationFilesOfItsOwn {
+            let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
+            let (manager, _) = makeManager([profile], clock: ParkedClock())
+            let log = TunnelEventLog(manager)
+            let node = ConnectionEndpoint.v2ray(V2RayNodeEndpoint(
+                host: "203.0.113.20", inbounds: [V2RayInbound(port: 8443, proxyProtocol: .vmess, transport: .grpc)]
+            ))
+            let credentials = ConnectionCredentials(nodeType: .v2ray, endpoint: node, uid: "11111111-2222-3333-4444-555555555555")
+            defer { NodeAddressStore.record(nil) }
+            var start: Task<Void, any Error>?
+            profile.onSave = { start?.cancel() }
+
+            start = Task { try await manager.start(from: credentials) }
+
+            await #expect(throws: TunnelsServiceError.cancelled) { try await start?.value }
+            #expect(profile.starts == 0)
+            #expect(!profile.isOnDemandEnabled)
+            #expect(await log.errors().isEmpty)
+        }
+    }
+
+    /// A start that follows a cancelled one (another node asked for while the tunnel was starting) begins once the
+    /// cancelled start has stopped what it began, so that stop never ends the new tunnel.
+    @Test(.timeLimit(.minutes(1)))
+    func aStartAfterACancelledStartWaitsForItsStop() async throws {
+        let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
+        profile.startOutcomes = [.stayConnecting, .connect]
+        profile.reportsStopLater = true
+        let (manager, service) = makeManager([profile], clock: ParkedClock())
+        let tunnel = try #require(service.tunnels.first)
+        let (attempts, attempted) = AsyncStream<Void>.makeStream()
+        profile.onStart = { attempted.yield() }
+
+        let first = Task { try await manager.activate(tunnel, in: service) }
+        var attemptsSeen = attempts.makeAsyncIterator()
+        _ = await attemptsSeen.next()
+        first.cancel()
+        let second = Task { try await manager.activate(tunnel, in: service) }
+
+        await #expect(throws: TunnelsServiceError.cancelled) { try await first.value }
+        try await second.value
+        #expect(tunnel.status == .connected)
+        #expect(profile.starts == 2)
+        #expect(profile.stops == 1)
+    }
+
+    /// On-demand follows the tunnel through a cancel: off once a cancelled start has stopped, on again with the next
+    /// start that connects, as with every start.
+    @Test(.timeLimit(.minutes(1)))
+    func onDemandIsOnAgainWithTheStartAfterACancel() async throws {
+        try await withConfigurationFilesOfItsOwn {
+            let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
+            // The system reports a stop's end after the stop call returns, as NetworkExtension does.
+            profile.reportsStopLater = true
+            profile.startOutcomes = [.stayConnecting, .connect]
+            let (manager, _) = makeManager([profile], clock: ParkedClock())
+            let node = ConnectionEndpoint.v2ray(V2RayNodeEndpoint(
+                host: "203.0.113.20", inbounds: [V2RayInbound(port: 8443, proxyProtocol: .vmess, transport: .grpc)]
+            ))
+            let credentials = ConnectionCredentials(nodeType: .v2ray, endpoint: node, uid: "11111111-2222-3333-4444-555555555555")
+            defer { NodeAddressStore.record(nil) }
+            let (attempts, attempted) = AsyncStream<Void>.makeStream()
+            profile.onStart = { attempted.yield() }
+
+            let first = Task { try await manager.start(from: credentials) }
+            var attemptsSeen = attempts.makeAsyncIterator()
+            _ = await attemptsSeen.next()
+            first.cancel()
+            await #expect(throws: TunnelsServiceError.cancelled) { try await first.value }
+            #expect(!profile.isOnDemandEnabled)
+
+            try await manager.start(from: credentials)
+            #expect(profile.isOnDemandEnabled)
+            #expect(profile.connectionStatus == .connected)
+        }
+    }
+}
+
+// MARK: - Connected date and readiness
+
+extension TunnelManagerActivationTests {
+    /// The date the system gives the running connection while the tunnel is up; none while it is down, whatever the
+    /// profile still holds.
+    @Test
+    func theConnectedDateIsTheSystemsWhileTheTunnelIsUp() async throws {
+        let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
+        let connected = Date(timeIntervalSince1970: 1_790_000_000)
+        profile.connectedDate = connected
+        let (manager, service) = makeManager([profile])
+        let tunnel = try #require(service.tunnels.first)
+
+        #expect(await manager.connectedDate() == nil)
+        try await manager.activate(tunnel, in: service)
+        #expect(await manager.connectedDate() == connected)
+        try await manager.stop()
+        #expect(await manager.connectedDate() == nil)
+    }
+
+    /// After a network change a WireGuard tunnel is ready again only with a handshake made since the change.
+    @Test(arguments: [("1790000050", "700000000", true), ("1790000050", "100000000", false), ("1790000000", "0", false)])
+    func aWireGuardTunnelIsReadyAgainOnlyWithAHandshakeSinceTheChange(seconds: String, nanoseconds: String, isReady: Bool) async throws {
+        let profile = FakeTunnelProfile(name: "WireGuard", providerBundleID: "com.example.vpn.wireguard-ne")
+        profile.messageAnswer = Data(
+            "public_key=abc\nlast_handshake_time_sec=\(seconds)\nlast_handshake_time_nsec=\(nanoseconds)\nrx_bytes=4096\n".utf8
+        )
+        let (manager, service) = makeManager([profile])
+        let tunnel = try #require(service.tunnels.first)
+        try await manager.activate(tunnel, in: service)
+        let change = Date(timeIntervalSince1970: 1_790_000_050.5)
+
+        #expect(await manager.waitUntilReady(since: change, timeout: .seconds(10)) == isReady)
+    }
+
+    /// A proxy engine has no handshake to wait for: it is ready again at once, and nothing is asked of its provider.
+    @Test
+    func aProxyTunnelIsReadyAgainAtOnce() async throws {
+        let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
+        let (manager, service) = makeManager([profile])
+        let tunnel = try #require(service.tunnels.first)
+        try await manager.activate(tunnel, in: service)
+
+        #expect(await manager.waitUntilReady(since: .now, timeout: .seconds(10)))
+        #expect(profile.messages.isEmpty)
+    }
+
+    /// A tunnel that is down is never ready.
+    @Test
+    func aTunnelThatIsDownIsNotReady() async {
+        let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
+        let (manager, _) = makeManager([profile])
+
+        #expect(await !manager.waitUntilReady(since: .now, timeout: .seconds(10)))
     }
 }

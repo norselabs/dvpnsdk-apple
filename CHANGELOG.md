@@ -5,6 +5,23 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 
 ## Unreleased
 
+### Added
+
+- `TunnelsServiceError.cancelled`: cancelling the task of `TunnelManager.start(from:)` or `restart()`, or calling
+  `stop()` while one runs, ends it with this error. What the start began is stopped, on-demand is turned off, and
+  nothing is sent on `events()`. A `switch` over `TunnelsServiceError` must handle the new case.
+- `TunnelManager.connectedDate()`: when the running connection connected, as the system reports it; nil while the
+  tunnel is not connected.
+- `TunnelManager.waitUntilReady(since:timeout:)`: after a network change, waits for a WireGuard handshake made since
+  the given date; the proxy engines are ready at once.
+- `TunnelManager.deviceNetwork()` and `DeviceNetwork`: the device's own network, the VPN's interface left out:
+  offline, or online on the interface in use, so another interface reads as another network.
+
+### Changed
+
+- `TunnelManager` runs one start at a time: `start(from:)` and `restart()` begin once the start before them has ended,
+  its cleanup included.
+
 ## 0.6.0 (2026-11-23)
 
 ### Added

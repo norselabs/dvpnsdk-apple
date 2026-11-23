@@ -22,6 +22,8 @@ protocol TunnelProfile: AnyObject {
 
     /// The connection's status as the system reports it.
     var connectionStatus: NEVPNStatus { get }
+    /// When the system's connection last connected, as it reports it.
+    var connectedDate: Date? { get }
     /// Whether the profile has a provider session to start, stop and message.
     var hasProviderSession: Bool { get }
 
@@ -62,6 +64,10 @@ struct SystemTunnelProfileStore: TunnelProfileStore {
 extension NETunnelProviderManager: @MainActor TunnelProfile {
     var connectionStatus: NEVPNStatus {
         connection.status
+    }
+
+    var connectedDate: Date? {
+        connection.connectedDate
     }
 
     var hasProviderSession: Bool {

@@ -27,6 +27,9 @@ public enum TunnelsServiceError: Error, Sendable {
     /// `TunnelManager.restart()` found nothing stored to start the tunnel from.
     case noStoredConfiguration
     case activationFailed(TunnelActivationError)
+    /// The start was cancelled, by its task or by a `stop()` while it ran. What it began is stopped and on-demand is off;
+    /// nothing is sent on the event stream.
+    case cancelled
 }
 
 public extension TunnelsServiceError {
@@ -48,7 +51,7 @@ extension TunnelsServiceError: Equatable {
         switch (lhs, rhs) {
         case (.emptyName, .emptyName), (.nameAlreadyExists, .nameAlreadyExists), (.emptyCredentials, .emptyCredentials),
              (.refusedNodeAddress, .refusedNodeAddress), (.unsupportedProtocol, .unsupportedProtocol),
-             (.noStoredConfiguration, .noStoredConfiguration):
+             (.noStoredConfiguration, .noStoredConfiguration), (.cancelled, .cancelled):
             return true
         case let (.loadTunnelsFailed(lhs), .loadTunnelsFailed(rhs)), let (.addTunnelFailed(lhs), .addTunnelFailed(rhs)),
              let (.removeTunnelFailed(lhs), .removeTunnelFailed(rhs)):
@@ -86,6 +89,8 @@ extension TunnelsServiceError: CustomStringConvertible {
             return "No stored configuration to restart the tunnel from"
         case let .activationFailed(error):
             return error.description
+        case .cancelled:
+            return "The start was cancelled"
         }
     }
 }
