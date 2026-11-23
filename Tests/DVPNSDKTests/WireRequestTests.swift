@@ -54,11 +54,47 @@ struct WireRequestTests {
             "GET https://backend.test/country?filter=\(Self.allNodeTypes)&sort=CURRENT_LOAD",
             "GET https://backend.test/country/de/city?filter=\(Self.allNodeTypes)&sort=CURRENT_LOAD",
             "GET https://backend.test/country/de/city?filter=WIREGUARD&sort=CURRENT_LOAD",
-            "GET https://backend.test/city/berlin/server?filter=HYSTERIA2&sort=CURRENT_LOAD",
-            "GET https://backend.test/city/berlin/server?filter=\(Self.allNodeTypes)&sort=CURRENT_LOAD",
+            "GET https://backend.test/city/berlin/server?filter=HYSTERIA2&limit=100&offset=0&sort=CURRENT_LOAD",
+            "GET https://backend.test/city/berlin/server?filter=\(Self.allNodeTypes)&limit=100&offset=0&sort=CURRENT_LOAD",
             "GET https://backend.test/country/de",
         ])
         #expect(sent.allSatisfy { $0.httpBody == nil && $0.timeoutInterval == 15 })
+    }
+
+    /// Only the countries list that asks for them gets the locked countries.
+    @Test
+    func lockedCountriesAreAskedForOnlyByTheirList() async throws {
+        let sent = try await requests { client in
+            let catalog = NodeCatalogClient.live(httpClient: client)
+            _ = try? await catalog.countriesIncludingLocked([.xray])
+            _ = try? await catalog.countriesIncludingLocked(NodeType.allCases)
+            _ = try? await catalog.countries([.xray])
+        }
+
+        #expect(sent.map(line) == [
+            "GET https://backend.test/country?filter=XRAY&locked=true&sort=CURRENT_LOAD",
+            "GET https://backend.test/country?filter=\(Self.allNodeTypes)&locked=true&sort=CURRENT_LOAD",
+            "GET https://backend.test/country?filter=XRAY&sort=CURRENT_LOAD",
+        ])
+        #expect(sent.allSatisfy { $0.httpBody == nil && $0.timeoutInterval == 15 })
+    }
+
+    /// A city's servers come a page of 100 at a time (`limit` and `offset`).
+    @Test
+    func aCitysServersArePagedByAHundred() async throws {
+        let sent = try await requests { client in
+            let catalog = NodeCatalogClient.live(httpClient: client)
+            _ = try? await catalog.cityServers("berlin", [.wireguard], 0)
+            _ = try? await catalog.cityServers("berlin", [.wireguard], 100)
+            _ = try? await catalog.cityServers("berlin", [.wireguard], -5)
+        }
+
+        #expect(NodeCatalogClient.cityServersPageSize == 100)
+        #expect(sent.map(line) == [
+            "GET https://backend.test/city/berlin/server?filter=WIREGUARD&limit=100&offset=0&sort=CURRENT_LOAD",
+            "GET https://backend.test/city/berlin/server?filter=WIREGUARD&limit=100&offset=100&sort=CURRENT_LOAD",
+            "GET https://backend.test/city/berlin/server?filter=WIREGUARD&limit=100&offset=0&sort=CURRENT_LOAD",
+        ])
     }
 
     /// Every credentials request sends the node types given, comma-joined, and none for an empty list: quick, country

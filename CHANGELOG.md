@@ -19,6 +19,14 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
   carry traffic, else online on the interface in use, so another interface reads as another network. From offline it
   reads online only once the default path is not unsatisfied too, as the API's requests need. Each path report is
   logged.
+- `Country.isLocked`: the backend marks the country as locked for the device.
+  `NodeCatalogClient.countriesIncludingLocked` lists those countries after the others, marked; everywhere else, a
+  stored copy without the mark included, it is false.
+- `Server.latitude` and `Server.longitude`, in degrees: both nil for 0, 0, for only one of them, for one out of range,
+  and when neither was sent (a server stored by an earlier version).
+- `NodeCatalogClient.cityServers(cityID, nodeTypes, offset)`: a page of a city's servers, at most
+  `NodeCatalogClient.cityServersPageSize` (100) from `offset` (a negative one counts as 0); a shorter page is the
+  last.
 
 ### Changed
 
@@ -26,6 +34,9 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
   with `TunnelsServiceError.cancelled` instead of a failure, and stops what it began.
 - `TunnelManager` runs one start at a time: `start(from:)` and `restart()` begin once the start before them has ended,
   its cleanup included.
+- `NodeCatalogClient.servers` returns a city's first 100 servers, the first page of `cityServers`; it asked for no
+  `limit` before.
+- `NodeCatalogClient.init` takes `countriesIncludingLocked` and `cityServers`.
 
 ## 0.6.0 (2026-11-23)
 
