@@ -39,7 +39,8 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 - `NodeCatalogClient.init` takes `countriesIncludingLocked` and `cityServers`.
 - The Xray extension handshakes a second time with an `XSecurity.autodetect` node whose first handshake does not
   complete, before it falls back to plaintext, so one lost handshake no longer starts a node that needs TLS without
-  it. A node that answers neither handshake starts once both have timed out (3 seconds each).
+  it. A node that answers neither handshake starts once both have timed out (3 seconds each); a start cancelled
+  meanwhile makes no second handshake.
 - `TLSLeafProbe` waits, within its timeout, while the device has no network (a network change under way) instead of
   failing at once; a refused connection still fails at once. The extension logs the probe's wait, its second
   handshake and the security it chose at the `notice` level.

@@ -68,6 +68,24 @@ struct SecurityResolverTests {
         #expect(probe.calls == 1)
     }
 
+    /// A start cancelled while its first handshake runs does not run a second one.
+    @Test
+    func aCancelledStartProbesNoMore() async {
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let model = node(port: 443, security: .autodetect(.init(serverName: "node.example")))
+
+        let resolved = await Task {
+            await XraySecurityResolver.resolve(model) { host, port, _ in
+                calls.withLock { $0 += 1 }
+                withUnsafeCurrentTask { $0?.cancel() }
+                throw TLSLeafProbe.Error.timedOut(host: host, port: port)
+            }
+        }.value
+
+        #expect(resolved.security == .none)
+        #expect(calls.withLock { $0 } == 1)
+    }
+
     @Test
     func otherSecuritiesPassThroughUntouched() async {
         for security in [XSecurity.none, .tls(.init(serverName: "example.com")), .reality(.init(serverName: "x", publicKey: "k"))] {

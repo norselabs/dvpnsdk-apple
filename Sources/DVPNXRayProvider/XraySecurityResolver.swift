@@ -34,6 +34,8 @@ enum XraySecurityResolver {
             do {
                 pin = try await probe(host, port, serverName)
             } catch {
+                // A cancelled start runs no second handshake.
+                if Task.isCancelled { throw error }
                 logger.notice("No TLS handshake (\(error.logDescription, privacy: .public)); trying once more")
                 pin = try await probe(host, port, serverName)
             }
