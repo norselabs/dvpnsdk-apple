@@ -9,7 +9,7 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 
 - `TunnelsServiceError.cancelled`: cancelling the task of `TunnelManager.start(from:)` or `restart()`, or calling
   `stop()` while one runs, ends it with this error. What the start began is stopped, on-demand is turned off, and
-  nothing is sent on `events()`. A `switch` over `TunnelsServiceError` must handle the new case.
+  no error is sent on `events()`. A `switch` over `TunnelsServiceError` must handle the new case.
 - `TunnelManager.connectedDate()`: when the running connection connected, as the system reports it; nil while the
   tunnel is not connected.
 - `TunnelManager.waitUntilReady(since:timeout:)`: after a network change, waits for a WireGuard handshake made since
@@ -19,6 +19,8 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 
 ### Changed
 
+- Cancelling the task of `TunnelManager.start(from:)` or `restart()`, or calling `stop()` while one runs, now ends it
+  with `TunnelsServiceError.cancelled` instead of a failure, and stops what it began.
 - `TunnelManager` runs one start at a time: `start(from:)` and `restart()` begin once the start before them has ended,
   its cleanup included.
 

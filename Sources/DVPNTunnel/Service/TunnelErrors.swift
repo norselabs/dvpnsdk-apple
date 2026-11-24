@@ -28,7 +28,7 @@ public enum TunnelsServiceError: Error, Sendable {
     case noStoredConfiguration
     case activationFailed(TunnelActivationError)
     /// The start was cancelled, by its task or by a `stop()` while it ran. What it began is stopped and on-demand is off;
-    /// nothing is sent on the event stream.
+    /// no error is sent on the event stream.
     case cancelled
 }
 

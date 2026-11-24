@@ -119,12 +119,13 @@ extension TunnelManager {
     ///
     /// One start runs at a time: a start begins once the one before it has ended. Cancelling the calling task, or a
     /// `stop()` while the start runs, ends it with `.cancelled`: what it began is stopped, on-demand is turned off, and
-    /// nothing is sent on `events()`.
+    /// no error is sent on `events()`.
     public func start(from credentials: ConnectionCredentials) async throws(TunnelsServiceError) {
         try await inStartTurn { () async throws(TunnelsServiceError) in
             guard !isStartCancelled else { throw .cancelled }
             try checkAddress(of: credentials)
             try await checkResolvedAddress(of: credentials)
+            guard !isStartCancelled else { throw .cancelled }
             logStart(of: credentials)
             switch credentials.nodeType.tunnelProtocolID {
             case .wireGuard:
@@ -497,7 +498,7 @@ extension TunnelManager {
     }
 
     /// Ends a cancelled start: on-demand off and the tunnel stopped, in a task of its own so the cancel does not cut
-    /// the stop short. Nothing is announced to the provider or sent on `events()`: a cancel is not a failure.
+    /// the stop short. Nothing is announced to the provider and no error is sent on `events()`: a cancel is not a failure.
     func endCancelledStart(of tunnel: TunnelContainer, in service: TunnelsService) async throws(TunnelsServiceError) {
         await Task { @MainActor in
             await self.turnOnDemandOff(for: tunnel, in: service)

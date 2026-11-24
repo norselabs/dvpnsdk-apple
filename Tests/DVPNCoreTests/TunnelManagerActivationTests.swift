@@ -439,6 +439,7 @@ extension TunnelManagerActivationTests {
         #expect(profile.stops == 1)
         #expect(!profile.isOnDemandEnabled)
         #expect(tunnel.status == .disconnected)
+        #expect(profile.messages.count == 1, "the poll stops at the cancel instead of probing on")
         #expect(await log.errors().isEmpty)
     }
 
