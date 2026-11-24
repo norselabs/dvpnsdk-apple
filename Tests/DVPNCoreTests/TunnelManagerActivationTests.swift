@@ -517,6 +517,38 @@ extension TunnelManagerActivationTests {
         #expect(profile.stops == 1)
     }
 
+    /// A start right after a `stop()` that ended the start before it waits for that start's cleanup, so the cleanup
+    /// neither stops the new tunnel nor turns its on-demand off, and no error is sent.
+    @Test(.timeLimit(.minutes(1)))
+    func aStartRightAfterAStopThatEndedAStartKeepsItsTunnel() async throws {
+        try await withConfigurationFilesOfItsOwn {
+            let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
+            profile.reportsStopLater = true
+            profile.startOutcomes = [.stayConnecting, .connect]
+            let (manager, _) = makeManager([profile], clock: ParkedClock())
+            let log = TunnelEventLog(manager)
+            let node = ConnectionEndpoint.v2ray(V2RayNodeEndpoint(
+                host: "203.0.113.20", inbounds: [V2RayInbound(port: 8443, proxyProtocol: .vmess, transport: .grpc)]
+            ))
+            let credentials = ConnectionCredentials(nodeType: .v2ray, endpoint: node, uid: "11111111-2222-3333-4444-555555555555")
+            defer { NodeAddressStore.record(nil) }
+            let (attempts, attempted) = AsyncStream<Void>.makeStream()
+            profile.onStart = { attempted.yield() }
+
+            let first = Task { try await manager.start(from: credentials) }
+            var attemptsSeen = attempts.makeAsyncIterator()
+            _ = await attemptsSeen.next()
+            try await manager.stop()
+            try await manager.start(from: credentials)
+
+            await #expect(throws: TunnelsServiceError.cancelled) { try await first.value }
+            #expect(profile.starts == 2)
+            #expect(profile.connectionStatus == .connected)
+            #expect(profile.isOnDemandEnabled)
+            #expect(await log.errors().isEmpty)
+        }
+    }
+
     /// On-demand follows the tunnel through a cancel: off once a cancelled start has stopped, on again with the next
     /// start that connects, as with every start.
     @Test(.timeLimit(.minutes(1)))
