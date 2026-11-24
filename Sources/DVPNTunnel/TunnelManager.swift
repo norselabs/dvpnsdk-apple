@@ -42,6 +42,8 @@ public final class TunnelManager {
     /// A start holds its turn, cleanup included; the starts waiting for theirs, in order.
     private var isStartRunning = false
     private var startsWaiting: [CheckedContinuation<Void, Never>] = []
+    /// How a start checks its node's host (`NodeAddress.check`); a test holds it to stop a start during the check.
+    var checkNodeAddress: @Sendable (String) async -> NodeAddress.Check = { await NodeAddress.check($0) }
 
     public nonisolated init(
         settings: any TunnelSettingsProviding,

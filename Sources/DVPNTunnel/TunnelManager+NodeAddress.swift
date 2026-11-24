@@ -24,7 +24,7 @@ extension TunnelManager {
     /// node's packet tunnel provider runs the same check on every start the system makes.
     func checkResolvedAddress(of credentials: ConnectionCredentials) async throws(TunnelsServiceError) {
         let host = credentials.endpoint.host
-        guard case let .refused(address) = await NodeAddress.check(host) else { return }
+        guard case let .refused(address) = await checkNodeAddress(host) else { return }
         let node = NodeAddressStore.describe(host: host.escapingControlCharacters, address: credentials.server?.address)
         logger.error(
             "Refused the \(credentials.nodeType.rawValue, privacy: .public) node \(node, privacy: .public): it resolves to \(address, privacy: .public), not a public address"
