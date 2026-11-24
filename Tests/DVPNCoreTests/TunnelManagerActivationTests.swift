@@ -6,6 +6,7 @@
 import DVPNCoreKit
 import DVPNSDK
 @testable import DVPNTunnel
+import DVPNXRayCore
 import Foundation
 import NetworkExtension
 import Testing
@@ -465,6 +466,45 @@ extension TunnelManagerActivationTests {
         #expect(!profile.isOnDemandEnabled)
         #expect(tunnel.status == .disconnected)
         #expect(await log.errors().isEmpty)
+    }
+
+    /// A stop and a forget that land while a start checks its node's address, one right after the other, end the start
+    /// there: it stores no configuration, no node address and no profile after them.
+    @Test(.timeLimit(.minutes(1)))
+    func aStopDuringTheAddressCheckWritesNothing() async throws {
+        try await withConfigurationFilesOfItsOwn {
+            let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
+            let (manager, _) = makeManager([profile])
+            let log = TunnelEventLog(manager)
+            let (checks, checking) = AsyncStream<Void>.makeStream()
+            let (releases, release) = AsyncStream<Void>.makeStream()
+            manager.checkNodeAddress = { host in
+                checking.yield()
+                var gate = releases.makeAsyncIterator()
+                _ = await gate.next()
+                return .addresses([host])
+            }
+            let node = ConnectionEndpoint.v2ray(V2RayNodeEndpoint(
+                host: "203.0.113.20", inbounds: [V2RayInbound(port: 8443, proxyProtocol: .vmess, transport: .grpc)]
+            ))
+            let credentials = ConnectionCredentials(nodeType: .v2ray, endpoint: node, uid: "11111111-2222-3333-4444-555555555555")
+            NodeAddressStore.record("sentnode1qx7previous")
+            defer { NodeAddressStore.record(nil) }
+
+            let start = Task { try await manager.start(from: credentials) }
+            var checksSeen = checks.makeAsyncIterator()
+            _ = await checksSeen.next()
+            try await manager.stop()
+            manager.forgetStoredConfiguration()
+            release.yield()
+
+            await #expect(throws: TunnelsServiceError.cancelled) { try await start.value }
+            #expect(profile.saves == 0)
+            #expect(profile.starts == 0)
+            #expect((try? XraySourceStore.loadCurrent()) == nil)
+            #expect(NodeAddressStore.load() == "sentnode1qx7previous")
+            #expect(await log.errors().isEmpty)
+        }
     }
 
     /// A cancel that comes while the profile is being saved starts nothing, and turns off the on-demand the save turned

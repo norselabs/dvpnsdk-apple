@@ -97,6 +97,32 @@ public enum TLSLeafProbe {
     static func isIPLiteral(_ name: String) -> Bool {
         IPv4Address(name) != nil || IPv6Address(name) != nil
     }
+
+    /// How a probe ends on a connection state, or nil while it goes on.
+    static func outcome(
+        of state: NWConnection.State,
+        pathIsSatisfied: Bool,
+        observedLeaf: String?,
+        host: String,
+        port: Int
+    ) -> Result<String, any Swift.Error>? {
+        switch state {
+        case .ready:
+            if let observedLeaf { return .success(observedLeaf) }
+            return .failure(Error.noCertificate(host: host, port: port))
+        case let .failed(error):
+            return .failure(Error.failed(host: host, port: port, reason: error.logDescription))
+        case let .waiting(error):
+            // Without a network (a network change under way) the connection waits for one and then retries by
+            // itself: the probe waits with it, within its timeout. On a working path, waiting follows a refusal.
+            guard pathIsSatisfied else { return nil }
+            return .failure(Error.failed(host: host, port: port, reason: error.logDescription))
+        case .cancelled:
+            return .failure(Error.failed(host: host, port: port, reason: "cancelled"))
+        default:
+            return nil
+        }
+    }
 }
 
 // MARK: - Session
@@ -123,21 +149,17 @@ private extension TLSLeafProbe {
         ) {
             lock.withLock { self.continuation = continuation }
             connection.stateUpdateHandler = { [self] state in
-                switch state {
-                case .ready:
-                    if let pin = observedLeaf.withLock({ $0 }) {
-                        finish(.success(pin))
-                    } else {
-                        finish(.failure(Error.noCertificate(host: host, port: port)))
-                    }
-                case let .failed(error):
-                    finish(.failure(Error.failed(host: host, port: port, reason: error.logDescription)))
-                case let .waiting(error):
-                    finish(.failure(Error.failed(host: host, port: port, reason: error.logDescription)))
-                case .cancelled:
-                    finish(.failure(Error.failed(host: host, port: port, reason: "cancelled")))
-                default:
-                    break
+                let outcome = TLSLeafProbe.outcome(
+                    of: state,
+                    pathIsSatisfied: connection.currentPath?.status == .satisfied,
+                    observedLeaf: observedLeaf.withLock { $0 },
+                    host: host,
+                    port: port
+                )
+                if let outcome {
+                    finish(outcome)
+                } else if case let .waiting(error) = state {
+                    logger.notice("TLS probe of \(host, privacy: .public):\(port, privacy: .public) waits for a network (\(error.logDescription, privacy: .public))")
                 }
             }
             connection.start(queue: queue)

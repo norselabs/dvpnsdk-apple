@@ -66,6 +66,31 @@ struct TLSLeafProbeTests {
         }
     }
 
+    /// A network change leaves the connection waiting for a path; the probe waits with it, within its timeout, and
+    /// pins the leaf once the connection is ready.
+    @Test
+    func aConnectionWaitingForANetworkIsWaitedFor() throws {
+        let waiting = TLSLeafProbe.outcome(
+            of: .waiting(.posix(.ENETDOWN)), pathIsSatisfied: false, observedLeaf: nil, host: "192.0.2.10", port: 443
+        )
+        #expect(waiting == nil)
+
+        let ready = TLSLeafProbe.outcome(of: .ready, pathIsSatisfied: true, observedLeaf: "ab", host: "192.0.2.10", port: 443)
+        #expect(try ready?.get() == "ab")
+    }
+
+    /// A connection that waits on a working path was refused: the probe fails at once.
+    @Test
+    func aConnectionWaitingOnAWorkingPathFails() {
+        let refused = TLSLeafProbe.outcome(
+            of: .waiting(.posix(.ECONNREFUSED)), pathIsSatisfied: true, observedLeaf: nil, host: "192.0.2.10", port: 443
+        )
+        guard case let .failure(error) = refused, case .failed = error as? TLSLeafProbe.Error else {
+            Issue.record("expected a failure, got \(String(describing: refused))")
+            return
+        }
+    }
+
     @Test
     func ipLiteralsSendNoSNI() {
         #expect(TLSLeafProbe.isIPLiteral("192.0.2.10"))
