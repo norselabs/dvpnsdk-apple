@@ -12,9 +12,10 @@ import os
 /// Resolves `XSecurity.autodetect` right before Xray-core starts: a handshake with the node decides
 /// between TLS pinned to the certificate the node presented and plaintext. Other cases pass through.
 ///
-/// A handshake that does not complete (refused, reset, TLS alert, no network, timeout) is tried once more, so one
-/// lost handshake does not start a TLS node in plaintext. When the second does not complete either,
-/// the node is taken as plaintext; Xray then reports the connection error if the node was in fact TLS-only.
+/// A handshake that does not complete (refused, reset, TLS alert, timeout; a missing network is waited for until the
+/// timeout) is tried once more, so one lost handshake does not start a TLS node in plaintext. When the second does not
+/// complete either, the node is taken as plaintext; Xray then reports the connection error if
+/// the node was in fact TLS-only.
 enum XraySecurityResolver {
     /// Handshakes with `host:port`, sending `serverName` as SNI when there is one, and returns the leaf's pin.
     typealias Probe = @Sendable (_ host: String, _ port: Int, _ serverName: String?) async throws -> String
@@ -33,16 +34,16 @@ enum XraySecurityResolver {
             do {
                 pin = try await probe(host, port, serverName)
             } catch {
-                logger.info("No TLS handshake (\(error.logDescription, privacy: .public)); trying once more")
+                logger.notice("No TLS handshake (\(error.logDescription, privacy: .public)); trying once more")
                 pin = try await probe(host, port, serverName)
             }
             var pinned = tls
             pinned.pinnedPeerCertSha256 = pin
             resolved.security = .tls(pinned)
-            logger.info("TLS detected on \(host, privacy: .public):\(port, privacy: .public); pinned leaf \(pin, privacy: .public)")
+            logger.notice("TLS detected on \(host, privacy: .public):\(port, privacy: .public); pinned leaf \(pin, privacy: .public)")
         } catch {
             resolved.security = .none
-            logger.info(
+            logger.notice(
                 "No TLS (\(error.logDescription, privacy: .public)); using plaintext"
             )
         }
