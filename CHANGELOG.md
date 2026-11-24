@@ -37,6 +37,9 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 - `NodeCatalogClient.servers` returns a city's first 100 servers, the first page of `cityServers`; it asked for no
   `limit` before.
 - `NodeCatalogClient.init` takes `countriesIncludingLocked` and `cityServers`.
+- The Xray extension handshakes a second time with an `XSecurity.autodetect` node whose first handshake does not
+  complete, before it falls back to plaintext, so one lost handshake no longer starts a node that needs TLS without
+  it. A node that answers neither handshake starts once both have timed out (3 seconds each).
 
 ## 0.6.0 (2026-11-23)
 

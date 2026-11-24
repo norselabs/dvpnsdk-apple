@@ -36,6 +36,39 @@ struct SecurityResolverTests {
     }
 
     @Test
+    func autodetectProbesAgainAfterOneFailure() async {
+        let probe = ScriptedProbe(failures: 1)
+        let model = node(port: 443, security: .autodetect(.init(serverName: "node.example")))
+
+        let resolved = await XraySecurityResolver.resolve(model, probe: probe.run)
+
+        #expect(resolved.security == .tls(.init(serverName: "node.example", pinnedPeerCertSha256: ScriptedProbe.pin)))
+        #expect(probe.calls == 2)
+    }
+
+    @Test
+    func autodetectFallsBackToPlaintextAfterTwoFailures() async {
+        let probe = ScriptedProbe(failures: 2)
+        let model = node(port: 443, security: .autodetect(.init(serverName: "node.example")))
+
+        let resolved = await XraySecurityResolver.resolve(model, probe: probe.run)
+
+        #expect(resolved.security == .none)
+        #expect(probe.calls == 2)
+    }
+
+    @Test
+    func autodetectProbesOnceWhenTheFirstHandshakeCompletes() async {
+        let probe = ScriptedProbe(failures: 0)
+        let model = node(port: 443, security: .autodetect(.init(serverName: "node.example")))
+
+        let resolved = await XraySecurityResolver.resolve(model, probe: probe.run)
+
+        #expect(resolved.security == .tls(.init(serverName: "node.example", pinnedPeerCertSha256: ScriptedProbe.pin)))
+        #expect(probe.calls == 1)
+    }
+
+    @Test
     func otherSecuritiesPassThroughUntouched() async {
         for security in [XSecurity.none, .tls(.init(serverName: "example.com")), .reality(.init(serverName: "x", publicKey: "k"))] {
             let model = node(port: 443, security: security)
@@ -74,6 +107,25 @@ struct SecurityResolverTests {
         box.listener.cancel()
         try await Task.sleep(for: .milliseconds(100))
         return port
+    }
+}
+
+/// A probe that fails its first `failures` handshakes, then returns `pin`, counting every call.
+private final class ScriptedProbe: Sendable {
+    static let pin = String(repeating: "ab", count: 32)
+
+    private let failures: Int
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+
+    init(failures: Int) { self.failures = failures }
+
+    var calls: Int { count.withLock { $0 } }
+
+    @Sendable
+    func run(host: String, port: Int, serverName: String?) async throws -> String {
+        let call = count.withLock { $0 += 1; return $0 }
+        guard call > failures else { throw TLSLeafProbe.Error.timedOut(host: host, port: port) }
+        return Self.pin
     }
 }
 
