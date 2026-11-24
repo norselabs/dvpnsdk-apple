@@ -95,7 +95,7 @@ public extension TunnelManager {
         return tunnel.tunnelProvider.connectedDate
     }
 
-    /// The device's own network, the VPN's interface left out: the current one, then each change.
+    /// The device's own network (Wi-Fi, wired, cellular), read past the VPN: the current one, then each change.
     nonisolated func deviceNetwork() -> AsyncStream<DeviceNetwork> {
         DeviceNetwork.changes(of: DevicePath.monitored())
     }

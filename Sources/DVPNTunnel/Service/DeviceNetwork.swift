@@ -8,32 +8,42 @@ import Network
 
 // MARK: - DeviceNetwork
 
-/// The device's own network, the VPN's interface left out: whether the device is offline, and which interface it uses
-/// otherwise, so another interface in use (Wi-Fi to cellular) reads as another network.
+/// The device's own network, read past the VPN: whether the device is offline, and which interface it uses otherwise,
+/// so another interface in use (Wi-Fi to cellular) reads as another network.
 public enum DeviceNetwork: Equatable, Sendable {
     case offline
     /// `interface` names the interface in use by its type and name, as "wifi en0".
     case online(interface: String)
 
-    /// The network a path report describes. Only an unsatisfied path, or one with no interface but the VPN's or the
-    /// loopback, is offline: a path that needs a connection first (a radio waking) is tried.
-    init(_ path: DevicePath) {
-        guard path.status != .unsatisfied, let interface = path.interfaces.first(where: \.isDevicesOwn) else {
+    /// The network the latest report of each watched type describes, `paths` in `DevicePath.watchedTypes`' order. The
+    /// first satisfied path holds the interface in use; with none, the first that needs a connection first (a radio
+    /// waking) is tried, as the API's transport does. Offline only when no path is either.
+    init(_ paths: [DevicePath]) {
+        guard let path = paths.first(where: { $0.status == .satisfied })
+            ?? paths.first(where: { $0.status == .requiresConnection })
+        else {
             self = .offline
             return
         }
-        self = .online(interface: interface.label)
+        self = .online(interface: path.interfaceInUse)
     }
 
-    /// The networks `paths` describe, a report that names the same network as the one before it left out.
-    static func changes(of paths: AsyncStream<DevicePath>) -> AsyncStream<DeviceNetwork> {
+    /// The networks `reports` describe: nothing until every watched type has reported once, so a launch on cellular
+    /// does not read offline first; then each change, a report that names the same network as the one before left out.
+    static func changes(of reports: AsyncStream<DevicePath>) -> AsyncStream<DeviceNetwork> {
         AsyncStream { continuation in
             let task = Task {
+                var latest = [DevicePath?](repeating: nil, count: DevicePath.watchedTypes.count)
                 var last: DeviceNetwork?
-                for await path in paths {
-                    let network = DeviceNetwork(path)
+                for await path in reports {
+                    guard let index = DevicePath.watchedTypes.firstIndex(of: path.type) else { continue }
+                    latest[index] = path
+                    let paths = latest.compactMap(\.self)
+                    guard paths.count == latest.count else { continue }
+                    let network = DeviceNetwork(paths)
                     guard network != last else { continue }
                     last = network
+                    logger.notice("Device network: \(network.logLine, privacy: .public)")
                     continuation.yield(network)
                 }
                 continuation.finish()
@@ -41,50 +51,87 @@ public enum DeviceNetwork: Equatable, Sendable {
             continuation.onTermination = { _ in task.cancel() }
         }
     }
+
+    private var logLine: String {
+        switch self {
+        case .offline: "offline"
+        case let .online(interface): "online on \(interface)"
+        }
+    }
 }
 
 // MARK: - DevicePath
 
-/// What a path report says, in the terms `DeviceNetwork` reads: the system's monitor at run time, values in tests.
+/// What one path report says, in the terms `DeviceNetwork` reads: the system's monitors at run time, values in tests.
 struct DevicePath: Equatable, Sendable {
     struct Interface: Equatable, Sendable {
         let name: String
         let type: NWInterface.InterfaceType
-
-        /// Not the VPN's own interface (`other`) or the loopback.
-        var isDevicesOwn: Bool {
-            type != .other && type != .loopback
-        }
-
-        var label: String {
-            switch type {
-            case .wifi: "wifi \(name)"
-            case .cellular: "cellular \(name)"
-            case .wiredEthernet: "wired \(name)"
-            case .loopback, .other: name
-            @unknown default: name
-            }
-        }
     }
 
+    /// The device's own interface types, one path each, in the order the interface in use is chosen.
+    static let watchedTypes: [NWInterface.InterfaceType] = [.wifi, .wiredEthernet, .cellular]
+
+    /// The interface type the path is scoped to.
+    let type: NWInterface.InterfaceType
     let status: NWPath.Status
-    /// In the system's order of preference: the first is the one in use.
+    /// In the system's order of preference.
     let interfaces: [Interface]
+
+    /// The interface in use, as "wifi en0": the first listed of the path's own type, since a scoped path may also list
+    /// the VPN's.
+    var interfaceInUse: String {
+        guard let name = interfaces.first(where: { $0.type == type })?.name else { return Self.word(for: type) }
+        return "\(Self.word(for: type)) \(name)"
+    }
 
     private static let queue = DispatchQueue(label: "com.dvpnsdk.device-network")
 
-    /// The system's reports for paths that leave the VPN's interface out, the current one first.
+    /// The system's reports for one path per watched type, the current ones first. A path scoped to an interface type
+    /// is not routed through the VPN, so the device's own network reads online with a VPN up, and a network that is
+    /// gone leaves every scoped path unsatisfied. Every report is logged, and so is the default path's, which the watch
+    /// does not read, so a log shows what the system says beside what the watch decided.
     static func monitored() -> AsyncStream<DevicePath> {
         AsyncStream { continuation in
-            let monitor = NWPathMonitor(prohibitedInterfaceTypes: [.other])
-            monitor.pathUpdateHandler = { path in
-                continuation.yield(DevicePath(
-                    status: path.status,
-                    interfaces: path.availableInterfaces.map { Interface(name: $0.name, type: $0.type) }
-                ))
+            let scoped = watchedTypes.map { type in
+                let monitor = NWPathMonitor(requiredInterfaceType: type)
+                monitor.pathUpdateHandler = { path in
+                    logger.notice("Device network: \(Self.word(for: type), privacy: .public) path \(Self.describe(path), privacy: .public)")
+                    continuation.yield(DevicePath(type: type, path))
+                }
+                return monitor
             }
-            continuation.onTermination = { _ in monitor.cancel() }
-            monitor.start(queue: queue)
+            let unscoped = NWPathMonitor()
+            unscoped.pathUpdateHandler = { path in
+                logger.notice("Device network: default path \(Self.describe(path), privacy: .public)")
+            }
+            let monitors = scoped + [unscoped]
+            continuation.onTermination = { _ in monitors.forEach { $0.cancel() } }
+            monitors.forEach { $0.start(queue: queue) }
         }
+    }
+
+    /// "satisfied: other utun3, wifi en0", or "unsatisfied (notAvailable): no interface".
+    private static func describe(_ path: NWPath) -> String {
+        let status = path.status == .unsatisfied ? "unsatisfied (\(path.unsatisfiedReason))" : "\(path.status)"
+        let interfaces = path.availableInterfaces.map { "\(word(for: $0.type)) \($0.name)" }
+        return "\(status): \(interfaces.isEmpty ? "no interface" : interfaces.joined(separator: ", "))"
+    }
+
+    private static func word(for type: NWInterface.InterfaceType) -> String {
+        switch type {
+        case .wifi: "wifi"
+        case .cellular: "cellular"
+        case .wiredEthernet: "wired"
+        case .loopback: "loopback"
+        case .other: "other"
+        @unknown default: "unknown"
+        }
+    }
+}
+
+extension DevicePath {
+    init(type: NWInterface.InterfaceType, _ path: NWPath) {
+        self.init(type: type, status: path.status, interfaces: path.availableInterfaces.map { Interface(name: $0.name, type: $0.type) })
     }
 }

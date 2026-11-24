@@ -14,8 +14,10 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
   tunnel is not connected.
 - `TunnelManager.waitUntilReady(since:timeout:)`: after a network change, waits for a WireGuard handshake made since
   the given date; the proxy engines are ready at once.
-- `TunnelManager.deviceNetwork()` and `DeviceNetwork`: the device's own network, the VPN's interface left out:
-  offline, or online on the interface in use, so another interface reads as another network.
+- `TunnelManager.deviceNetwork()` and `DeviceNetwork`: the device's own network, read from one path per interface
+  type (Wi-Fi, wired, cellular), so a VPN that holds the default route does not hide it: offline only when none can
+  carry traffic, else online on the interface in use, so another interface reads as another network. Each path report
+  is logged.
 
 ### Changed
 
