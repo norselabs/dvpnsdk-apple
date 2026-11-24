@@ -56,16 +56,69 @@ struct DeviceNetworkTests {
         #expect(DeviceNetwork(paths(wifi: wifiGone, cellular: cellularWaking)) == .online(interface: "cellular pdp_ip0"))
     }
 
-    /// Nothing is reported until every type has reported once: a launch on cellular whose Wi-Fi path reports first
-    /// does not read offline, then online.
+    /// Nothing is reported until every type and the default path have reported once: a launch on cellular whose Wi-Fi
+    /// path reports first does not read offline, then online.
     @Test
     func aLaunchOnCellularDoesNotReadOfflineFirst() async {
         let networks = await networks(from: [
             DevicePath(type: .wifi, status: .unsatisfied, interfaces: []),
             DevicePath(type: .wiredEthernet, status: .unsatisfied, interfaces: []),
             DevicePath(type: .cellular, status: .satisfied, interfaces: [cellular]),
+            DevicePath(type: nil, status: .satisfied, interfaces: [cellular]),
         ])
         #expect(networks == [.online(interface: "cellular pdp_ip0")])
+    }
+
+    /// The first reading waits for the default path too, and reads online only once it is not unsatisfied.
+    @Test
+    func theFirstReadingWaitsForTheDefaultPath() async {
+        let scoped = [
+            DevicePath(type: .wifi, status: .satisfied, interfaces: [wifi]),
+            DevicePath(type: .wiredEthernet, status: .unsatisfied, interfaces: []),
+            DevicePath(type: .cellular, status: .unsatisfied, interfaces: []),
+        ]
+        let defaultDown = DevicePath(type: nil, status: .unsatisfied, interfaces: [wifi])
+        let defaultUp = DevicePath(type: nil, status: .satisfied, interfaces: [wifi])
+
+        #expect(await networks(from: scoped).isEmpty)
+        #expect(await networks(from: scoped + [defaultDown]) == [.offline])
+        #expect(await networks(from: scoped + [defaultDown, defaultUp]) == [.offline, .online(interface: "wifi en0")])
+    }
+
+    /// As a network returns, its scoped path can be satisfied a moment before the default path, which the API's
+    /// transport goes by: online only once the default path is not unsatisfied, so the first request does not fail at
+    /// once as offline.
+    @Test
+    func aReturningNetworkIsOnlineOnlyOnceTheDefaultPathIs() async {
+        let returning = [
+            DevicePath(type: .wifi, status: .satisfied, interfaces: [wifi]),
+            DevicePath(type: .wiredEthernet, status: .unsatisfied, interfaces: []),
+            DevicePath(type: .cellular, status: .unsatisfied, interfaces: []),
+            DevicePath(type: nil, status: .satisfied, interfaces: [wifi]),
+            DevicePath(type: nil, status: .unsatisfied, interfaces: []),
+            DevicePath(type: .wifi, status: .unsatisfied, interfaces: []),
+            DevicePath(type: nil, status: .unsatisfied, interfaces: [wifi]),
+            DevicePath(type: .wifi, status: .satisfied, interfaces: [wifi]),
+        ]
+        let back = DevicePath(type: nil, status: .satisfied, interfaces: [wifi])
+
+        #expect(await networks(from: returning) == [.online(interface: "wifi en0"), .offline])
+        #expect(await networks(from: returning + [back]) == [.online(interface: "wifi en0"), .offline, .online(interface: "wifi en0")])
+    }
+
+    /// Once online, only the scoped paths read offline: the default path unsatisfied alone, or needing a connection
+    /// (a VPN coming up), changes nothing.
+    @Test
+    func whileOnlineTheDefaultPathAloneNeverReadsOffline() async {
+        let networks = await networks(from: [
+            DevicePath(type: .wifi, status: .satisfied, interfaces: [wifi]),
+            DevicePath(type: .wiredEthernet, status: .unsatisfied, interfaces: []),
+            DevicePath(type: .cellular, status: .unsatisfied, interfaces: []),
+            DevicePath(type: nil, status: .satisfied, interfaces: [wifi]),
+            DevicePath(type: nil, status: .unsatisfied, interfaces: []),
+            DevicePath(type: nil, status: .requiresConnection, interfaces: [vpn, wifi]),
+        ])
+        #expect(networks == [.online(interface: "wifi en0")])
     }
 
     /// Reports that name the same network are folded into one; Wi-Fi to cellular is another network; offline only once
@@ -76,6 +129,7 @@ struct DeviceNetworkTests {
             DevicePath(type: .wifi, status: .satisfied, interfaces: [wifi]),
             DevicePath(type: .wiredEthernet, status: .unsatisfied, interfaces: []),
             DevicePath(type: .cellular, status: .unsatisfied, interfaces: []),
+            DevicePath(type: nil, status: .satisfied, interfaces: [wifi]),
             DevicePath(type: .cellular, status: .satisfied, interfaces: [cellular]),
             DevicePath(type: .wifi, status: .unsatisfied, interfaces: []),
             DevicePath(type: .cellular, status: .unsatisfied, interfaces: []),

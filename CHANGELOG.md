@@ -16,8 +16,9 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
   the given date; the proxy engines are ready at once.
 - `TunnelManager.deviceNetwork()` and `DeviceNetwork`: the device's own network, read from one path per interface
   type (Wi-Fi, wired, cellular), so a VPN that holds the default route does not hide it: offline only when none can
-  carry traffic, else online on the interface in use, so another interface reads as another network. Each path report
-  is logged.
+  carry traffic, else online on the interface in use, so another interface reads as another network. From offline it
+  reads online only once the default path is not unsatisfied too, as the API's requests need. Each path report is
+  logged.
 
 ### Changed
 

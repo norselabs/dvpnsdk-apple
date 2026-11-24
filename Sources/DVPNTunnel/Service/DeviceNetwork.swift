@@ -28,19 +28,35 @@ public enum DeviceNetwork: Equatable, Sendable {
         self = .online(interface: path.interfaceInUse)
     }
 
-    /// The networks `reports` describe: nothing until every watched type has reported once, so a launch on cellular
-    /// does not read offline first; then each change, a report that names the same network as the one before left out.
+    /// The network the latest reports describe, read after `previous`: as `init(_:)` reads the scoped paths, but from
+    /// offline, or before the first reading, online only once `defaultPath` is not unsatisfied too. The API's transport
+    /// refuses every request while the default path is unsatisfied, and as a network returns that path can trail a
+    /// scoped one by a moment, so a request made then fails at once. Once online, the scoped paths alone read offline:
+    /// a moment of the default path unsatisfied is never taken for a lost network.
+    init(_ paths: [DevicePath], defaultPath: DevicePath, after previous: DeviceNetwork?) {
+        let isComingOnline = previous == nil || previous == .offline
+        self = isComingOnline && defaultPath.status == .unsatisfied ? .offline : DeviceNetwork(paths)
+    }
+
+    /// The networks `reports` describe: nothing until every watched type and the default path have reported once, so a
+    /// launch on cellular does not read offline first; then each change, a report that names the same network as the
+    /// one before left out.
     static func changes(of reports: AsyncStream<DevicePath>) -> AsyncStream<DeviceNetwork> {
         AsyncStream { continuation in
             let task = Task {
                 var latest = [DevicePath?](repeating: nil, count: DevicePath.watchedTypes.count)
+                var defaultPath: DevicePath?
                 var last: DeviceNetwork?
                 for await path in reports {
-                    guard let index = DevicePath.watchedTypes.firstIndex(of: path.type) else { continue }
-                    latest[index] = path
+                    if let type = path.type {
+                        guard let index = DevicePath.watchedTypes.firstIndex(of: type) else { continue }
+                        latest[index] = path
+                    } else {
+                        defaultPath = path
+                    }
                     let paths = latest.compactMap(\.self)
-                    guard paths.count == latest.count else { continue }
-                    let network = DeviceNetwork(paths)
+                    guard paths.count == latest.count, let defaultPath else { continue }
+                    let network = DeviceNetwork(paths, defaultPath: defaultPath, after: last)
                     guard network != last else { continue }
                     last = network
                     logger.notice("Device network: \(network.logLine, privacy: .public)")
@@ -72,8 +88,9 @@ struct DevicePath: Equatable, Sendable {
     /// The device's own interface types, one path each, in the order the interface in use is chosen.
     static let watchedTypes: [NWInterface.InterfaceType] = [.wifi, .wiredEthernet, .cellular]
 
-    /// The interface type the path is scoped to.
-    let type: NWInterface.InterfaceType
+    /// The interface type the path is scoped to; nil for the default path, which any interface can carry, the VPN's
+    /// too.
+    let type: NWInterface.InterfaceType?
     let status: NWPath.Status
     /// In the system's order of preference.
     let interfaces: [Interface]
@@ -81,16 +98,17 @@ struct DevicePath: Equatable, Sendable {
     /// The interface in use, as "wifi en0": the first listed of the path's own type, since a scoped path may also list
     /// the VPN's.
     var interfaceInUse: String {
-        guard let name = interfaces.first(where: { $0.type == type })?.name else { return Self.word(for: type) }
-        return "\(Self.word(for: type)) \(name)"
+        let word = type.map(Self.word(for:)) ?? "default"
+        guard let name = interfaces.first(where: { $0.type == type })?.name else { return word }
+        return "\(word) \(name)"
     }
 
     private static let queue = DispatchQueue(label: "com.dvpnsdk.device-network")
 
     /// The system's reports for one path per watched type, the current ones first. A path scoped to an interface type
     /// is not routed through the VPN, so the device's own network reads online with a VPN up, and a network that is
-    /// gone leaves every scoped path unsatisfied. Every report is logged, and so is the default path's, which the watch
-    /// does not read, so a log shows what the system says beside what the watch decided.
+    /// gone leaves every scoped path unsatisfied. The default path's reports come too, with no type: the API's transport
+    /// goes by its status. Every report is logged, so a log shows what the system says beside what the watch decided.
     static func monitored() -> AsyncStream<DevicePath> {
         AsyncStream { continuation in
             let scoped = watchedTypes.map { type in
@@ -104,6 +122,7 @@ struct DevicePath: Equatable, Sendable {
             let unscoped = NWPathMonitor()
             unscoped.pathUpdateHandler = { path in
                 logger.notice("Device network: default path \(Self.describe(path), privacy: .public)")
+                continuation.yield(DevicePath(type: nil, path))
             }
             let monitors = scoped + [unscoped]
             continuation.onTermination = { _ in monitors.forEach { $0.cancel() } }
@@ -131,7 +150,7 @@ struct DevicePath: Equatable, Sendable {
 }
 
 extension DevicePath {
-    init(type: NWInterface.InterfaceType, _ path: NWPath) {
+    init(type: NWInterface.InterfaceType?, _ path: NWPath) {
         self.init(type: type, status: path.status, interfaces: path.availableInterfaces.map { Interface(name: $0.name, type: $0.type) })
     }
 }
