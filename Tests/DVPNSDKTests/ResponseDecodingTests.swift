@@ -15,8 +15,20 @@ struct ResponseDecodingTests {
 
     @Test
     func country() throws {
-        let country = try decode(Country.self, #"{"id":"de","name":"Germany","code":"DE","servers_available":3}"#)
+        let country = try decode(Country.self, #"{"id":"de","name":"Germany","code":"DE","servers_available":3,"is_locked":false}"#)
         #expect(country == Country(id: "de", name: "Germany", code: "DE", serversAvailable: 3))
+    }
+
+    /// A locked country keeps its mark through a stored copy; one without the mark (stored by an earlier version) is not
+    /// locked.
+    @Test
+    func lockedCountry() throws {
+        let locked = try decode(Country.self, #"{"id":"jp","name":"Japan","code":"JP","servers_available":2,"is_locked":true}"#)
+        #expect(locked == Country(id: "jp", name: "Japan", code: "JP", serversAvailable: 2, isLocked: true))
+        #expect(try JSONDecoder().decode(Country.self, from: JSONEncoder().encode(locked)) == locked)
+
+        let unmarked = try decode(Country.self, #"{"id":"jp","name":"Japan","code":"JP","servers_available":2}"#)
+        #expect(!unmarked.isLocked)
     }
 
     @Test
@@ -41,6 +53,36 @@ struct ResponseDecodingTests {
         #expect(server == Server(id: "s1", countryID: "de", cityID: "ber", load: 0.42, name: "Berlin 1", isAvailable: true, serverProtocol: "XRAY"))
         #expect(server.country == nil)
         #expect(server.address == nil)
+        #expect(server.latitude == nil && server.longitude == nil)
+    }
+
+    /// Coordinates come as a pair; 0, 0 reads as none, and a stored copy keeps them.
+    @Test
+    func serverCoordinates() throws {
+        func server(_ coordinates: String) throws -> Server {
+            try decode(
+                Server.self,
+                #"{"id":"s1","country_id":"de","city_id":"ber","load":0.4,"name":"B","is_available":true,"protocol":"XRAY""# + coordinates + "}"
+            )
+        }
+        let berlin = try server(#","latitude":52.52,"longitude":13.405"#)
+        #expect(berlin.latitude == 52.52 && berlin.longitude == 13.405)
+        #expect(try JSONDecoder().decode(Server.self, from: JSONEncoder().encode(berlin)) == berlin)
+
+        // On the equator or the prime meridian, one of them is 0; the range's ends are places too.
+        let equator = try server(#","latitude":0,"longitude":-78.5"#)
+        #expect(equator.latitude == 0 && equator.longitude == -78.5)
+        let pole = try server(#","latitude":-90,"longitude":180"#)
+        #expect(pole.latitude == -90 && pole.longitude == 180)
+
+        let unknowns = [
+            #","latitude":0,"longitude":0"#, #","latitude":50.1"#, #","latitude":null,"longitude":8.6"#,
+            #","latitude":123.4,"longitude":8.6"#, #","latitude":50.1,"longitude":-180.5"#,
+        ]
+        for unknown in unknowns {
+            let server = try server(unknown)
+            #expect(server.latitude == nil && server.longitude == nil, "\(unknown)")
+        }
     }
 
     @Test

@@ -647,7 +647,7 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var answers: [String: Answer] = [:] {
         didSet {
             requestedHosts = []
-            events.withLock { $0 = [] }
+            events.withLock { $0 = Journal(test: $0.test + 1) }
             hangingLock.withLock { hanging = [] }
         }
     }
@@ -658,9 +658,19 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
         set { hosts.withLock { $0 = newValue } }
     }
 
-    /// The requests' starts and ends in order: a host as it is asked, "stop" and the host as its request ends.
-    private static let events = Mutex<[String]>([])
-    static var journal: [String] { events.withLock { $0 } }
+    /// The requests' starts and ends in order: a host as it is asked, "stop" and the host as its request ends. `test`
+    /// counts the tests that set `answers`, so a request an earlier test left open, which the system may end only once
+    /// the next test has begun, records no end here.
+    private struct Journal {
+        var test = 0
+        var entries: [String] = []
+    }
+
+    private static let events = Mutex(Journal())
+    static var journal: [String] { events.withLock { $0.entries } }
+
+    /// The test this request was made in.
+    private let test = StubProtocol.events.withLock { $0.test }
 
     /// A request left hanging: its stub, its host, and a way to answer it. Kept under a lock, and without the stub itself,
     /// which the compiler lets neither into a `Mutex` nor be answered from a static method.
@@ -694,7 +704,7 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
         guard task?.state == .running else { return }
         let host = request.url?.host ?? ""
         Self.hosts.withLock { $0.append(host) }
-        Self.events.withLock { $0.append(host) }
+        Self.events.withLock { $0.entries.append(host) }
         guard let url = request.url, let answer = Self.answers[host] else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
@@ -731,6 +741,9 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {
         Self.hangingLock.withLock { Self.hanging.removeAll { $0.stub == ObjectIdentifier(self) } }
         let host = request.url?.host ?? ""
-        Self.events.withLock { $0.append("stop \(host)") }
+        Self.events.withLock { journal in
+            guard journal.test == test else { return }
+            journal.entries.append("stop \(host)")
+        }
     }
 }
