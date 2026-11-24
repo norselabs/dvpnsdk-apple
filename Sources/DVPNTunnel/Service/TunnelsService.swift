@@ -285,7 +285,7 @@ extension TunnelsService {
 
         guard tunnel.status != .connected else { return }
 
-        switch await tunnel.waitForStatus(in: [.connected, .disconnected], timeout: activationTimeout) {
+        switch await tunnel.waitForStatus(in: [.connected, .disconnected], timeout: activationTimeout, endsOnCancel: true) {
         case .connected:
             logger.debug("\(tunnel.name, privacy: .public) is successfully activated")
         case .disconnected:

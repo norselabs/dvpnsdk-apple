@@ -20,25 +20,27 @@ extension TunnelManager {
     /// Throws `.noStoredConfiguration`, and leaves the tunnel as it is, when nothing is stored to start it from: no
     /// tunnel was started yet, or the system purged the configuration (tvOS may purge it from its caches).
     public func restart() async throws(TunnelsServiceError) {
-        let service = try await loadService()
-        guard let tunnel = service.tunnels.last, let stored = storedStart(of: tunnel) else {
-            throw .noStoredConfiguration
-        }
-        await service.startDeactivationOfActiveTunnel()
+        try await inStartTurn { () async throws(TunnelsServiceError) in
+            let service = try await loadService()
+            guard let tunnel = service.tunnels.last, let stored = storedStart(of: tunnel) else {
+                throw .noStoredConfiguration
+            }
+            await service.startDeactivationOfActiveTunnel()
 
-        switch stored {
-        case let .wireGuard(configuration):
-            try await service.modify(
-                tunnel: tunnel,
-                isOnDemandEnabled: true,
-                tunnelConfiguration: Self.configuration(configuration, withDNS: storage.selectedDNS)
-            )
-            try await activate(tunnel, in: service)
-        case var .xray(model):
-            model.obfuscation = selectedObfuscation
-            try await startXray(source: .model(model), descriptor: try requiredDescriptor(for: .xray))
-        case let .hysteria(configuration):
-            try await startHysteria(configuration: configuration, descriptor: try requiredDescriptor(for: .hysteria))
+            switch stored {
+            case let .wireGuard(configuration):
+                try await service.modify(
+                    tunnel: tunnel,
+                    isOnDemandEnabled: true,
+                    tunnelConfiguration: Self.configuration(configuration, withDNS: storage.selectedDNS)
+                )
+                try await activate(tunnel, in: service)
+            case var .xray(model):
+                model.obfuscation = selectedObfuscation
+                try await startXray(source: .model(model), descriptor: try requiredDescriptor(for: .xray))
+            case let .hysteria(configuration):
+                try await startHysteria(configuration: configuration, descriptor: try requiredDescriptor(for: .hysteria))
+            }
         }
     }
 

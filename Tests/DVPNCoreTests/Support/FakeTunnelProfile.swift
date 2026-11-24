@@ -32,6 +32,8 @@ final class FakeTunnelProfile: TunnelProfile {
     var onDemandRules: [NEOnDemandRule]?
     var protocolConfiguration: NEVPNProtocol?
     var connectionStatus: NEVPNStatus = .disconnected
+    /// What the system's connection gives as the date it connected; the fake keeps it whatever the status.
+    var connectedDate: Date?
     var hasProviderSession = true
 
     /// One outcome per attempt; the last one repeats.
@@ -41,12 +43,17 @@ final class FakeTunnelProfile: TunnelProfile {
     var messageAnswer: Data?
     /// Messages the provider never answers, as if it were stuck, until its tunnel stops.
     var unansweredMessages: [Data] = []
+    /// A stop reports `.disconnecting` at once and `.disconnected` on a later turn of the main actor, as the system
+    /// does, so a caller that does not wait for the stop is caught out.
+    var reportsStopLater = false
     /// Runs when a start attempt begins, before its outcome (the extension recording why it failed, for instance).
     var onStart: (() -> Void)?
     /// Runs when a stop is asked for, before the provider reports `.disconnected`.
     var onStop: (() -> Void)?
     /// Runs on every save, before its outcome (the system starting the tunnel meanwhile, for instance).
     var onSave: (() -> Void)?
+    /// Runs when a message reaches the provider, before its answer (a WireGuard handshake probe, for instance).
+    var onMessage: (() -> Void)?
     var onStatusChange: ((FakeTunnelProfile) -> Void)?
 
     private(set) var saves = 0
@@ -110,11 +117,17 @@ final class FakeTunnelProfile: TunnelProfile {
         // A stopped provider answers nothing more: the system hands each sender still waiting nil.
         waitingSenders.forEach { $0.resume(returning: nil) }
         waitingSenders = []
-        report(.disconnected)
+        guard reportsStopLater else {
+            report(.disconnected)
+            return
+        }
+        report(.disconnecting)
+        Task { @MainActor [weak self] in self?.report(.disconnected) }
     }
 
     func sendProviderMessage(_ message: Data) async throws -> Data? {
         messages.append(message)
+        onMessage?()
         guard unansweredMessages.contains(message) else { return messageAnswer }
         return await withCheckedContinuation { waitingSenders.append($0) }
     }

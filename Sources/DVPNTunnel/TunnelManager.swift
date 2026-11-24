@@ -36,7 +36,12 @@ public final class TunnelManager {
     private var service: TunnelsService?
     private var serviceCreation: Task<TunnelsService, any Error>?
     private var eventForwarding: Task<Void, Never>?
-    private let broadcaster = EventBroadcaster<TunnelEvent>(initial: .status(.disconnected))
+    let broadcaster = EventBroadcaster<TunnelEvent>(initial: .status(.disconnected))
+    /// The start that holds its turn, which `stop()` ends; nil between starts.
+    private var currentStart: StartTurn?
+    /// A start holds its turn, cleanup included; the starts waiting for theirs, in order.
+    private var isStartRunning = false
+    private var startsWaiting: [CheckedContinuation<Void, Never>] = []
 
     public nonisolated init(
         settings: any TunnelSettingsProviding,
@@ -77,6 +82,24 @@ public extension TunnelManager {
         return await tunnel.waitUntilReady(timeout: timeout)
     }
 
+    /// Like `waitUntilReady(timeout:)`, counting only a WireGuard handshake made after `date`: after a network change,
+    /// the tunnel carries traffic again once a handshake has gone through the new network. Proxy engines: at once.
+    func waitUntilReady(since date: Date, timeout: Duration = .seconds(10)) async -> Bool {
+        guard let tunnel = (try? await loadService())?.tunnels.last else { return false }
+        return await tunnel.waitUntilReady(since: date, timeout: timeout)
+    }
+
+    /// When the running connection connected, as the system reports it; nil while the tunnel is not connected.
+    func connectedDate() async -> Date? {
+        guard let tunnel = (try? await loadService())?.tunnels.last, tunnel.status == .connected else { return nil }
+        return tunnel.tunnelProvider.connectedDate
+    }
+
+    /// The device's own network (Wi-Fi, wired, cellular), read past the VPN: the current one, then each change.
+    nonisolated func deviceNetwork() -> AsyncStream<DeviceNetwork> {
+        DeviceNetwork.changes(of: DevicePath.monitored())
+    }
+
     /// Loads the tunnel service ahead of the first `start`/`stop`.
     internal func prepare() async throws(TunnelsServiceError) {
         _ = try await loadService()
@@ -93,22 +116,32 @@ public extension TunnelManager {
 extension TunnelManager {
     /// Starts the tunnel engine that serves the credentials' node type. Returns once connected (and,
     /// for the WireGuard family, once the first handshake is seen).
+    ///
+    /// One start runs at a time: a start begins once the one before it has ended. Cancelling the calling task, or a
+    /// `stop()` while the start runs, ends it with `.cancelled`: what it began is stopped, on-demand is turned off, and
+    /// no error is sent on `events()`.
     public func start(from credentials: ConnectionCredentials) async throws(TunnelsServiceError) {
-        try checkAddress(of: credentials)
-        try await checkResolvedAddress(of: credentials)
-        logStart(of: credentials)
-        switch credentials.nodeType.tunnelProtocolID {
-        case .wireGuard:
-            try await startWireguard(from: credentials)
-        case .xray:
-            try await startXray(from: credentials)
-        case .hysteria:
-            try await startHysteria(from: credentials)
+        try await inStartTurn { () async throws(TunnelsServiceError) in
+            guard !isStartCancelled else { throw .cancelled }
+            try checkAddress(of: credentials)
+            try await checkResolvedAddress(of: credentials)
+            guard !isStartCancelled else { throw .cancelled }
+            logStart(of: credentials)
+            switch credentials.nodeType.tunnelProtocolID {
+            case .wireGuard:
+                try await startWireguard(from: credentials)
+            case .xray:
+                try await startXray(from: credentials)
+            case .hysteria:
+                try await startHysteria(from: credentials)
+            }
         }
     }
 
-    /// Disables on-demand and stops the managed tunnel. Returns once it is disconnected.
+    /// Disables on-demand and stops the managed tunnel. Returns once it is disconnected. A start under way ends with
+    /// `.cancelled`.
     public func stop() async throws(TunnelsServiceError) {
+        currentStart?.isStopped = true
         let service = try await loadService()
         await service.startDeactivationOfActiveTunnel()
     }
@@ -361,11 +394,20 @@ extension TunnelManager {
     }
 
     func activate(_ tunnel: TunnelContainer, in service: TunnelsService) async throws(TunnelsServiceError) {
+        try await inStartTurn { () async throws(TunnelsServiceError) in
+            try await activateInTurn(tunnel, in: service)
+        }
+    }
+
+    private func activateInTurn(_ tunnel: TunnelContainer, in service: TunnelsService) async throws(TunnelsServiceError) {
+        // The profile was saved with on-demand on: a start cancelled by now must not leave the system starting it.
+        guard !isStartCancelled else { return try await endCancelledStart(of: tunnel, in: service) }
         let isProxyEngine = tunnel.descriptor?.id == .xray || tunnel.descriptor?.id == .hysteria
         if isProxyEngine { ProxyStartErrorStore.clear() }
         do {
             try await service.startActivation(of: tunnel)
         } catch {
+            if isStartCancelled { return try await endCancelledStart(of: tunnel, in: service) }
             var error = error
             // The extension cannot return its error text through NetworkExtension; it leaves it in the App Group.
             if isProxyEngine, let recorded = ProxyStartErrorStore.load() {
@@ -389,8 +431,11 @@ extension TunnelManager {
         // here and fail fast instead of leaving the app verifying a tunnel that will never work.
         // Only a *positively observed* absence counts: if the extension cannot report its runtime
         // configuration, the tunnel is left running rather than torn down on a blind diagnostic.
+        guard !isStartCancelled else { return try await endCancelledStart(of: tunnel, in: service) }
         guard tunnel.descriptor?.readiness == .wireGuardHandshake else { return }
-        switch await tunnel.readiness(timeout: Self.handshakeTimeout) {
+        let readiness = await tunnel.readiness(timeout: Self.handshakeTimeout)
+        guard !isStartCancelled else { return try await endCancelledStart(of: tunnel, in: service) }
+        switch readiness {
         case .completed:
             return
         case let .unavailable(reason):
@@ -406,5 +451,60 @@ extension TunnelManager {
             broadcaster.send(.error(error), remember: false)
             throw .activationFailed(error)
         }
+    }
+}
+
+// MARK: - One start at a time
+
+extension TunnelManager {
+    /// A start that holds its turn; `stop()` marks it stopped, which ends it as a cancel.
+    @MainActor
+    final class StartTurn {
+        var isStopped = false
+    }
+
+    /// The turn the current task's start holds, so a start already in its turn (`start(from:)` reaching `activate`) is
+    /// not made to wait for itself.
+    @TaskLocal static var heldTurn: StartTurn?
+
+    /// Whether the start in this task was cancelled, by its task or by a `stop()`.
+    var isStartCancelled: Bool {
+        Task.isCancelled || Self.heldTurn?.isStopped == true
+    }
+
+    /// Runs `body` once the start before it has ended, cleanup included, so a stop that ends a cancelled start never
+    /// reaches the next one's tunnel.
+    func inStartTurn(_ body: () async throws(TunnelsServiceError) -> Void) async throws(TunnelsServiceError) {
+        if Self.heldTurn != nil { return try await body() }
+        while isStartRunning {
+            await withCheckedContinuation { startsWaiting.append($0) }
+        }
+        isStartRunning = true
+        defer {
+            isStartRunning = false
+            if !startsWaiting.isEmpty { startsWaiting.removeFirst().resume() }
+        }
+
+        let turn = StartTurn()
+        currentStart = turn
+        defer { if currentStart === turn { currentStart = nil } }
+        do {
+            try await Self.$heldTurn.withValue(turn) { try await body() }
+        } catch let error as TunnelsServiceError {
+            throw error
+        } catch {
+            throw .cancelled
+        }
+    }
+
+    /// Ends a cancelled start: on-demand off and the tunnel stopped, in a task of its own so the cancel does not cut
+    /// the stop short. Nothing is announced to the provider and no error is sent on `events()`: a cancel is not a failure.
+    func endCancelledStart(of tunnel: TunnelContainer, in service: TunnelsService) async throws(TunnelsServiceError) {
+        await Task { @MainActor in
+            await self.turnOnDemandOff(for: tunnel, in: service)
+            await service.startDeactivation(of: tunnel)
+        }.value
+        logger.notice("The start of '\(tunnel.name, privacy: .public)' was cancelled; the tunnel is stopped")
+        throw .cancelled
     }
 }

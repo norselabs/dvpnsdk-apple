@@ -96,6 +96,13 @@ extension TunnelContainer {
         return false
     }
 
+    /// Like `waitUntilReady(timeout:)`, counting only a WireGuard handshake made after `date`: after a network change,
+    /// the tunnel carries traffic again once a handshake has gone through the new network.
+    func waitUntilReady(since date: Date, timeout: Duration) async -> Bool {
+        if case .completed = await readiness(since: date, timeout: timeout) { return true }
+        return false
+    }
+
     /// Outcome of waiting for the tunnel to carry traffic.
     enum Readiness: Sendable, Equatable {
         /// Ready (proxy engines immediately; WireGuard after the first handshake).
@@ -109,19 +116,43 @@ extension TunnelContainer {
 
     /// Like `waitUntilReady`, but tells "no handshake" apart from "cannot observe the handshake".
     func readiness(timeout: Duration) async -> Readiness {
+        await readiness(since: nil, timeout: timeout)
+    }
+
+    /// `readiness(timeout:)`, counting only a handshake made after `date` when one is given.
+    func readiness(since date: Date?, timeout: Duration) async -> Readiness {
         guard status == .connected else { return .unavailable(reason: "tunnel status is \(status)") }
         switch descriptor?.readiness ?? .wireGuardHandshake {
         case .immediate:
             return .completed
         case .wireGuardHandshake:
-            return await waitForWireGuardHandshake(timeout: timeout)
+            return await waitForWireGuardHandshake(since: date, timeout: timeout)
         }
     }
 
-    /// Suspends until `status` becomes one of `terminal`, or `timeout` elapses (returns `nil`).
-    func waitForStatus(in terminal: Set<TunnelStatus>, timeout: Duration) async -> TunnelStatus? {
+    /// Suspends until `status` becomes one of `terminal`, or `timeout` elapses (returns `nil`). With `endsOnCancel`, a
+    /// cancel of the waiting task ends the wait too (`nil`): a start's wait does, a stop's runs to its end.
+    func waitForStatus(in terminal: Set<TunnelStatus>, timeout: Duration, endsOnCancel: Bool = false) async -> TunnelStatus? {
         if terminal.contains(status) { return status }
+        guard endsOnCancel else { return await waitWithoutCancel(in: terminal, timeout: timeout) }
+        guard !Task.isCancelled else { return nil }
 
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let timeoutTask = Task { [weak self, clock] in
+                    try? await clock.sleep(for: timeout)
+                    guard !Task.isCancelled else { return }
+                    self?.resolve(waiter: id, with: nil)
+                }
+                waiters[id] = Waiter(terminal: terminal, continuation: continuation, timeout: timeoutTask)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.resolve(waiter: id, with: nil) }
+        }
+    }
+
+    private func waitWithoutCancel(in terminal: Set<TunnelStatus>, timeout: Duration) async -> TunnelStatus? {
         let id = UUID()
         return await withCheckedContinuation { continuation in
             let timeoutTask = Task { [weak self, clock] in
@@ -232,12 +263,12 @@ extension TunnelContainer {
 // MARK: - Private methods
 
 private extension TunnelContainer {
-    func waitForWireGuardHandshake(timeout: Duration) async -> Readiness {
+    func waitForWireGuardHandshake(since date: Date?, timeout: Duration) async -> Readiness {
         let hasTimeLeft = clock.timeLeft(for: timeout)
         var observedPending = false
         var lastReason = "never asked"
         while hasTimeLeft() {
-            switch await probeHandshake() {
+            switch await probeHandshake(since: date) {
             case .completed:
                 return .completed
             case .pending:
@@ -249,6 +280,7 @@ private extension TunnelContainer {
                 lastReason = reason
             }
             try? await clock.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return .unavailable(reason: "the wait was cancelled") }
             guard status == .connected else { return .unavailable(reason: "tunnel status is \(status)") }
         }
         if observedPending {
@@ -261,7 +293,7 @@ private extension TunnelContainer {
 
     /// Asks the WireGuard provider for its runtime configuration (`handleAppMessage` with `[0]`)
     /// and reads the peer's handshake state from it.
-    func probeHandshake() async -> HandshakeProbe {
+    func probeHandshake(since date: Date?) async -> HandshakeProbe {
         guard tunnelProvider.hasProviderSession else { return .unavailable("no provider session") }
         let response: Data?
         do {
@@ -271,7 +303,7 @@ private extension TunnelContainer {
         }
         guard let data = response, !data.isEmpty else { return .unavailable("extension returned no runtime configuration") }
         guard let configuration = String(data: data, encoding: .utf8) else { return .unavailable("runtime configuration is not UTF-8") }
-        return Self.handshakeProbe(runtimeConfiguration: configuration)
+        return Self.handshakeProbe(runtimeConfiguration: configuration, since: date)
     }
 
     func resolveWaiters(for status: TunnelStatus) {
@@ -306,6 +338,25 @@ extension TunnelContainer {
             }
         }
         return .pending
+    }
+
+    /// Reads whether the peer's last handshake was made after `date` (`last_handshake_time_sec` and `_nsec`). Received
+    /// bytes add up over the whole session, so they say nothing about a handshake since. Without a date, as
+    /// `handshakeProbe(runtimeConfiguration:)`.
+    nonisolated static func handshakeProbe(runtimeConfiguration: String, since date: Date?) -> HandshakeProbe {
+        guard let date else { return handshakeProbe(runtimeConfiguration: runtimeConfiguration) }
+        var seconds = 0
+        var nanoseconds = 0
+        for line in runtimeConfiguration.split(separator: "\n") {
+            if line.hasPrefix("last_handshake_time_sec=") {
+                seconds = Int(line.dropFirst("last_handshake_time_sec=".count)) ?? 0
+            } else if line.hasPrefix("last_handshake_time_nsec=") {
+                nanoseconds = Int(line.dropFirst("last_handshake_time_nsec=".count)) ?? 0
+            }
+        }
+        guard seconds > 0 else { return .pending }
+        let handshake = Date(timeIntervalSince1970: TimeInterval(seconds) + TimeInterval(nanoseconds) / 1_000_000_000)
+        return handshake > date ? .completed : .pending
     }
 }
 
