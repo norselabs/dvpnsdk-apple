@@ -59,8 +59,13 @@ public protocol TunnelSettingsProviding: AnyObject, Sendable {
     /// effect on the other engines: AmneziaWG is obfuscated by design and a Hysteria 2 node dictates its own
     /// Salamander obfuscation.
     var isObfuscationEnabled: Bool { get }
+    /// Connect On Demand: whether a start turns the system's on-demand on, so the system brings the tunnel back after
+    /// it drops. Off, a start enables the profile with on-demand off, and a tunnel that drops stays down. Read at every
+    /// start, a restart included; `TunnelManager.setConnectOnDemand(_:)` applies a change to the saved profile.
+    var isConnectOnDemandEnabled: Bool { get }
 }
 
 public extension TunnelSettingsProviding {
     var isObfuscationEnabled: Bool { false }
+    var isConnectOnDemandEnabled: Bool { true }
 }
