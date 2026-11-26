@@ -91,9 +91,12 @@ public extension TunnelManager {
         return await tunnel.waitUntilReady(since: date, timeout: timeout)
     }
 
-    /// When the running connection connected, as the system reports it; nil while the tunnel is not connected.
+    /// When the running connection connected; nil while the tunnel is not connected. The extension's own start comes
+    /// first (`TunnelStartDate`), as the system's date moves later by the time the device slept since the connect. An
+    /// extension that gives none within `startDateTimeout` (one from an earlier version) leaves the system's date.
     func connectedDate() async -> Date? {
         guard let tunnel = (try? await loadService())?.tunnels.last, tunnel.status == .connected else { return nil }
+        if let start = await tunnel.providerStartDate(timeout: Self.startDateTimeout) { return start }
         return tunnel.tunnelProvider.connectedDate
     }
 
@@ -396,6 +399,9 @@ extension TunnelManager {
     /// How long a failed start waits for its provider to acknowledge that the coming stop follows a failure
     /// (`TunnelContainer.announceFailedStop(timeout:)`); the stop goes ahead after it either way.
     static let failedStopNoticeTimeout: Duration = .seconds(2)
+
+    /// How long `connectedDate()` waits for the extension's own start before it takes the system's date.
+    static let startDateTimeout: Duration = .seconds(1)
 
     /// Turns on-demand off after a start that failed or timed out, so the system does not keep retrying the tunnel in
     /// the background while the app shows it down. A refused save is tried once more, then logged: the profile keeps

@@ -36,6 +36,8 @@ open class WireGuardPacketTunnelProvider: NEPacketTunnelProvider {
 
     /// Whether the app announced that the coming stop follows a failure (`ExtensionLogFile.failedStopNotice`).
     private let stopFollowsFailure = OSAllocatedUnfairLock(initialState: false)
+    /// When the tunnel came up, for `TunnelStartDate.request`.
+    private let startRecord = TunnelStartRecord()
 
     /// Redirect adapter log lines by overriding this in a subclass.
     open func adapterLog(level: WireGuardLogLevel, message: String) {
@@ -96,6 +98,7 @@ open class WireGuardPacketTunnelProvider: NEPacketTunnelProvider {
             if let adapterError = error as? WireGuardAdapterError { throw Self.map(adapterError) }
             throw error
         }
+        startRecord.tunnelStarted()
 
         logger.info("Tunnel interface is \(self.adapter.interfaceName ?? "unknown", privacy: .public)")
     }
@@ -103,6 +106,7 @@ open class WireGuardPacketTunnelProvider: NEPacketTunnelProvider {
     override open nonisolated(nonsending) func stopTunnel(with reason: NEProviderStopReason) async {
         logger.info("Stopping tunnel")
         TunnelStateStore.record(isUp: false)
+        startRecord.tunnelStopped()
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             adapter.stop { error in
@@ -117,9 +121,13 @@ open class WireGuardPacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    /// Answers `ExtensionLogFile.failedStopNotice`, which makes the coming stop write the log file, and `[0]` with the
-    /// runtime configuration (the handshake probe).
+    /// Answers `ExtensionLogFile.failedStopNotice`, which makes the coming stop write the log file,
+    /// `TunnelStartDate.request` with when the tunnel came up, and `[0]` with the runtime configuration (the handshake
+    /// probe).
     override open nonisolated(nonsending) func handleAppMessage(_ messageData: Data) async -> Data? {
+        if messageData == TunnelStartDate.request {
+            return startRecord.answer
+        }
         if messageData == ExtensionLogFile.failedStopNotice {
             stopFollowsFailure.withLock { $0 = true }
             logger.info("The coming stop follows a failure: it writes the log file")

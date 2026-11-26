@@ -20,6 +20,8 @@ open class ProxyPacketTunnelProvider: NEPacketTunnelProvider {
 
     /// Whether the app announced that the coming stop follows a failure (`ExtensionLogFile.failedStopNotice`).
     private let stopFollowsFailure = OSAllocatedUnfairLock(initialState: false)
+    /// When the tunnel came up, for `TunnelStartDate.request`.
+    private let startRecord = TunnelStartRecord()
     private let socks5TunnelLoop = Socks5TunnelLoop()
 
     override public init() {
@@ -120,21 +122,27 @@ open class ProxyPacketTunnelProvider: NEPacketTunnelProvider {
             ExtensionLogFile.dump()
             throw error
         }
+        startRecord.tunnelStarted()
     }
 
     override open nonisolated(nonsending) func stopTunnel(with reason: NEProviderStopReason) async {
         socks5TunnelLoop.stop()
         logger.error("tunnel is stopped due to: \(Self.describe(reason), privacy: .public)")
         TunnelStateStore.record(isUp: false)
+        startRecord.tunnelStopped()
         stopProxy()
         if stopFollowsFailure.withLock({ $0 }) || ExtensionLogFile.isWritten(after: reason) {
             ExtensionLogFile.dump()
         }
     }
 
-    /// Answers `ExtensionLogFile.failedStopNotice`, which makes the coming stop write the log file; any other message
-    /// gets nil. A subclass that overrides this passes what it does not handle to `super`.
+    /// Answers `ExtensionLogFile.failedStopNotice`, which makes the coming stop write the log file, and
+    /// `TunnelStartDate.request` with when the tunnel came up; any other message gets nil. A subclass that overrides
+    /// this passes what it does not handle to `super`.
     override open nonisolated(nonsending) func handleAppMessage(_ messageData: Data) async -> Data? {
+        if messageData == TunnelStartDate.request {
+            return startRecord.answer
+        }
         guard messageData == ExtensionLogFile.failedStopNotice else { return nil }
         stopFollowsFailure.withLock { $0 = true }
         logger.info("The coming stop follows a failure: it writes the log file")

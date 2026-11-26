@@ -10,8 +10,11 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 - `TunnelsServiceError.cancelled`: cancelling the task of `TunnelManager.start(from:)` or `restart()`, or calling
   `stop()` while one runs, ends it with this error. What the start began is stopped, on-demand is turned off, and
   no error is sent on `events()`. A `switch` over `TunnelsServiceError` must handle the new case.
-- `TunnelManager.connectedDate()`: when the running connection connected, as the system reports it; nil while the
-  tunnel is not connected.
+- `TunnelManager.connectedDate()`: when the running connection connected, by the extension's own clock; nil while
+  the tunnel is not connected. The system's date moves later by the time the device slept since the connect, so it
+  is used only for an extension from an earlier version, which gives no start of its own within a second. A subclass
+  of `ProxyPacketTunnelProvider` or `WireGuardPacketTunnelProvider` that overrides `handleAppMessage(_:)` has to
+  return `super`'s answer for the messages it does not handle itself, or the system's date is used.
 - `TunnelManager.waitUntilReady(since:timeout:)`: after a network change, waits for a WireGuard handshake made since
   the given date; the proxy engines are ready at once.
 - `TunnelManager.deviceNetwork()` and `DeviceNetwork`: the device's own network, read from one path per interface

@@ -41,6 +41,8 @@ final class FakeTunnelProfile: TunnelProfile {
     var saveError: (any Error)?
     /// The provider's answer to a message: for WireGuard, its runtime configuration.
     var messageAnswer: Data?
+    /// Answers to particular messages, which `messageAnswer` gives for every other one (the start date, for instance).
+    var answers: [Data: Data] = [:]
     /// Messages the provider never answers, as if it were stuck, until its tunnel stops.
     var unansweredMessages: [Data] = []
     /// A stop reports `.disconnecting` at once and `.disconnected` on a later turn of the main actor, as the system
@@ -128,7 +130,7 @@ final class FakeTunnelProfile: TunnelProfile {
     func sendProviderMessage(_ message: Data) async throws -> Data? {
         messages.append(message)
         onMessage?()
-        guard unansweredMessages.contains(message) else { return messageAnswer }
+        guard unansweredMessages.contains(message) else { return answers[message] ?? messageAnswer }
         return await withCheckedContinuation { waitingSenders.append($0) }
     }
 
