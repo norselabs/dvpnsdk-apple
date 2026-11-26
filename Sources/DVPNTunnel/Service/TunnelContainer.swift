@@ -247,6 +247,25 @@ extension TunnelContainer {
         }
     }
 
+    /// When the running provider's tunnel came up, by the provider's own wall clock (`TunnelStartDate`): nil while the
+    /// tunnel is not connected, or when the provider gives none within `timeout` (one that predates the question, or a
+    /// stuck one).
+    func providerStartDate(timeout: Duration) async -> Date? {
+        guard status == .connected, tunnelProvider.hasProviderSession else { return nil }
+        let provider = tunnelProvider
+        let answer = await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+            let resume = ResumeOnce(continuation)
+            Task { @MainActor in
+                resume(try? await provider.sendProviderMessage(TunnelStartDate.request))
+            }
+            Task { @MainActor [clock] in
+                try? await clock.sleep(for: timeout)
+                resume(nil)
+            }
+        }
+        return TunnelStartDate.date(from: answer)
+    }
+
     /// Asks the system to stop the tunnel. `.disconnected` arrives through `status`.
     func requestDeactivation() {
         logger.debug("requestDeactivation: Tunnel: \(self.name, privacy: .public)")
@@ -373,17 +392,23 @@ private extension Clock where Duration == Swift.Duration {
 
 // MARK: - ResumeOnce
 
-/// Resumes its continuation the first time it is called; later calls do nothing.
+/// Resumes its continuation the first time it is called, with that call's value; later calls do nothing.
 @MainActor
-private final class ResumeOnce {
-    private var continuation: CheckedContinuation<Void, Never>?
+private final class ResumeOnce<Value: Sendable> {
+    private var continuation: CheckedContinuation<Value, Never>?
 
-    init(_ continuation: CheckedContinuation<Void, Never>) {
+    init(_ continuation: CheckedContinuation<Value, Never>) {
         self.continuation = continuation
     }
 
-    func callAsFunction() {
-        continuation?.resume()
+    func callAsFunction(_ value: Value) {
+        continuation?.resume(returning: value)
         continuation = nil
+    }
+}
+
+extension ResumeOnce where Value == Void {
+    func callAsFunction() {
+        callAsFunction(())
     }
 }

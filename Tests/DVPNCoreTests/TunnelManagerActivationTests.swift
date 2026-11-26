@@ -624,10 +624,26 @@ extension TunnelManagerActivationTests {
 // MARK: - Connected date and readiness
 
 extension TunnelManagerActivationTests {
-    /// The date the system gives the running connection while the tunnel is up; none while it is down, whatever the
-    /// profile still holds.
+    /// The extension's own start, so a reader that starts later, after a sleep too, times the connection from its
+    /// start: the system's date, which a sleep moves later, is not used then.
     @Test
-    func theConnectedDateIsTheSystemsWhileTheTunnelIsUp() async throws {
+    func theConnectedDateIsTheExtensionsStart() async throws {
+        let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
+        let start = Date(timeIntervalSince1970: 1_790_000_000.25)
+        profile.connectedDate = start.addingTimeInterval(41)   // the system's, moved by a sleep
+        profile.answers[TunnelStartDate.request] = TunnelStartDate.answer(start)
+        let (manager, service) = makeManager([profile])
+        let tunnel = try #require(service.tunnels.first)
+
+        try await manager.activate(tunnel, in: service)
+        #expect(await manager.connectedDate() == start)
+        #expect(profile.messages.contains(TunnelStartDate.request))
+    }
+
+    /// An extension from an earlier version gives no start: the system's date, while the tunnel is up; none while it is
+    /// down, whatever the profile still holds.
+    @Test
+    func anExtensionWithNoStartLeavesTheSystemsDate() async throws {
         let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
         let connected = Date(timeIntervalSince1970: 1_790_000_000)
         profile.connectedDate = connected
@@ -639,6 +655,20 @@ extension TunnelManagerActivationTests {
         #expect(await manager.connectedDate() == connected)
         try await manager.stop()
         #expect(await manager.connectedDate() == nil)
+    }
+
+    /// An extension that never answers does not hold the date up: the system's, after `startDateTimeout`.
+    @Test(.timeLimit(.minutes(1)))
+    func anExtensionThatNeverAnswersLeavesTheSystemsDate() async throws {
+        let profile = FakeTunnelProfile(name: "Xray", providerBundleID: "com.example.vpn.v2ray-ne")
+        let connected = Date(timeIntervalSince1970: 1_790_000_000)
+        profile.connectedDate = connected
+        profile.unansweredMessages = [TunnelStartDate.request]
+        let (manager, service) = makeManager([profile])
+        let tunnel = try #require(service.tunnels.first)
+
+        try await manager.activate(tunnel, in: service)
+        #expect(await manager.connectedDate() == connected)
     }
 
     /// After a network change a WireGuard tunnel is ready again only with a handshake made since the change.
