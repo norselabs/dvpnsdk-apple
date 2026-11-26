@@ -169,12 +169,14 @@ try await tunnels.start(from: credentials)
 > credential calls: the Xray extension serves `.xray` and `.v2ray`, the WireGuard extension `.wireguard` and
 > `.amneziawg`, the Hysteria extension `.hysteria`.
 
-`settings` supplies the DNS provider and whether Xray fragments its TLS ClientHello. Every tunnel looks names up
-with that provider over HTTPS ([How it is built](#how-it-is-built)).
-`TunnelManager` reads both when a tunnel starts. To apply a change to either, call `restart()`: it starts the tunnel
-again on the same node from the configuration the last start stored, with no new credentials. It throws
+`settings` supplies the DNS provider, whether Xray fragments its TLS ClientHello, and whether a start turns the
+system's on-demand on, so the system brings a dropped tunnel back (`isConnectOnDemandEnabled`, on by default). Every
+tunnel looks names up with that provider over HTTPS ([How it is built](#how-it-is-built)).
+`TunnelManager` reads them when a tunnel starts. To apply a change of DNS or obfuscation, call `restart()`: it starts
+the tunnel again on the same node from the configuration the last start stored, with no new credentials. It throws
 `TunnelsServiceError.noStoredConfiguration`, leaving the tunnel as it is, when nothing is stored (tvOS may purge it);
-start from new credentials then.
+start from new credentials then. To apply a change of on-demand, call `setConnectOnDemand(_:)`: it changes the saved
+profile and leaves the tunnel as it is; turned on while the tunnel is down, it waits for the next start.
 
 ### 5. Split tunnelling (macOS)
 
@@ -267,7 +269,9 @@ the SDK's lines too. A line holds only what may leave the device:
     port, certificate pin, a fragment of its public key, its protocol parameters (not its keys), and the errors it
     returns;
   - the host app's own identifiers (bundle and App Group IDs, the VPN profile's name) and the API's fixed paths;
-  - a public preset the user picked: a DNS provider from the list, a split-tunnel mode, obfuscation on or off.
+  - a public preset the user picked: a DNS provider from the list, a split-tunnel mode, obfuscation on or off,
+    Connect On Demand on or off;
+  - the device's network as the system reports it: each path's status and its interfaces' types and names.
 - **Private, and only in a debug line that needs it:** the apps the user runs.
 - **Never logged:**
   - a secret: private, pre-shared and shared symmetric keys, tokens, authorization codes, passwords, a protocol's user

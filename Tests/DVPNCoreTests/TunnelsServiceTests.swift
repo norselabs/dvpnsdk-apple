@@ -52,7 +52,7 @@ struct TunnelsServiceTests {
     func aProxyStartCreatesOneProfileWithOnDemand() async throws {
         let (service, store) = makeService()
 
-        let tunnel = try await service.startProxyTunnel(xray, onDemandEnabled: true)
+        let tunnel = try await service.startProxyTunnel(xray, isOnDemandEnabled: true)
 
         let profile = try #require(store.made.first)
         #expect(store.made.count == 1)
@@ -64,13 +64,34 @@ struct TunnelsServiceTests {
         #expect(service.tunnels.count == 1 && service.tunnels.first === tunnel)
     }
 
+    /// Connect On Demand off: a start enables the profile with the system's on-demand off, for each engine's profile.
+    @Test
+    func aStartWithOnDemandOffEnablesTheProfileOnly() async throws {
+        try await withConfigurationFilesOfItsOwn {
+            let (proxyService, proxyStore) = makeService()
+            _ = try await proxyService.startProxyTunnel(xray, isOnDemandEnabled: false)
+            let proxyProfile = try #require(proxyStore.made.first)
+            #expect(proxyProfile.isEnabled && !proxyProfile.isOnDemandEnabled)
+
+            let (service, store) = makeService()
+            let configuration = try TunnelConfiguration(fromWgQuickConfig: wireGuardConfig, called: "WireGuard")
+            let tunnel = try await service.add(tunnelConfiguration: configuration, isOnDemandEnabled: false)
+            let profile = try #require(store.made.first)
+            #expect(profile.isEnabled && !profile.isOnDemandEnabled)
+
+            profile.isEnabled = false
+            try await service.modify(tunnel: tunnel, isOnDemandEnabled: false, tunnelConfiguration: configuration)
+            #expect(profile.isEnabled && !profile.isOnDemandEnabled)
+        }
+    }
+
     /// Every engine rewrites the one profile; none creates a second.
     @Test
     func anotherEngineRewritesTheSameProfile() async throws {
         let existing = FakeTunnelProfile(name: "Xray", providerBundleID: xray.providerBundleID)
         let (service, store) = makeService([existing])
 
-        _ = try await service.startProxyTunnel(hysteria, onDemandEnabled: true)
+        _ = try await service.startProxyTunnel(hysteria, isOnDemandEnabled: true)
 
         #expect(store.made.isEmpty)
         #expect(service.tunnels.count == 1)
@@ -86,8 +107,8 @@ struct TunnelsServiceTests {
         try await withConfigurationFilesOfItsOwn {
             let configuration = try TunnelConfiguration(fromWgQuickConfig: wireGuardConfig, called: "WireGuard")
             let (service, store) = makeService()
-            let tunnel = try await service.add(tunnelConfiguration: configuration, onDemandEnabled: true)
-            _ = try await service.startProxyTunnel(xray, onDemandEnabled: true)
+            let tunnel = try await service.add(tunnelConfiguration: configuration, isOnDemandEnabled: true)
+            _ = try await service.startProxyTunnel(xray, isOnDemandEnabled: true)
             try await service.startActivation(of: tunnel)
 
             try await service.modify(tunnel: tunnel, isOnDemandEnabled: true, tunnelConfiguration: configuration)
@@ -107,7 +128,7 @@ struct TunnelsServiceTests {
         store.onMake = { $0.saveError = NSError(domain: NEVPNErrorDomain, code: NEVPNError.Code.configurationReadWriteFailed.rawValue) }
 
         await #expect {
-            _ = try await service.startProxyTunnel(xray, onDemandEnabled: true)
+            _ = try await service.startProxyTunnel(xray, isOnDemandEnabled: true)
         } throws: { error in
             (error as? TunnelsServiceError)?.isPermissionDenied == true
         }

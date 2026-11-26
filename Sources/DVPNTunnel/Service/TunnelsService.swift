@@ -84,7 +84,7 @@ extension TunnelsService {
     /// Turns on-demand off on every profile whose engine has no stored configuration (after
     /// `TunnelManager.forgetStoredConfiguration()`, or a cache the system purged), so the system stops starting a tunnel
     /// that cannot start. The profile itself is kept, and the next start writes a configuration and turns on-demand on
-    /// again. A save the system refuses is logged and leaves the profile as it was.
+    /// again when Connect On Demand is on. A save the system refuses is logged and leaves the profile as it was.
     private func turnOnDemandOffForOrphans() async {
         for tunnel in tunnels where tunnel.tunnelProvider.isOnDemandEnabled {
             let manager = tunnel.tunnelProvider
@@ -107,10 +107,10 @@ extension TunnelsService {
 extension TunnelsService {
     /// Points the managed tunnel at a proxy-engine extension (Xray, Hysteria). Those providers
     /// read their configuration from the App Group on start, so the provider protocol carries
-    /// only the extension identity.
+    /// only the extension identity. The profile is saved enabled, with on-demand as `isOnDemandEnabled` says.
     func startProxyTunnel(
         _ descriptor: TunnelProtocolDescriptor,
-        onDemandEnabled: Bool
+        isOnDemandEnabled: Bool
     ) async throws(TunnelsServiceError) -> TunnelContainer {
         let existing = tunnels.last
         let manager = existing?.tunnelProvider ?? store.makeProfile()
@@ -123,9 +123,9 @@ extension TunnelsService {
             protocolConfiguration.providerConfiguration = [:]
             return protocolConfiguration
         }()
-        manager.isEnabled = onDemandEnabled
+        manager.isEnabled = true
         manager.onDemandRules = [Self.connectOnDemandRule()]
-        manager.isOnDemandEnabled = true
+        manager.isOnDemandEnabled = isOnDemandEnabled
 
         do {
             try await performingOwnWrite { try await manager.saveToPreferences() }
@@ -146,9 +146,10 @@ extension TunnelsService {
         return tunnel
     }
 
+    /// Saves a new profile for the WireGuard extension, enabled, with on-demand as `isOnDemandEnabled` says.
     func add(
         tunnelConfiguration: TunnelConfiguration,
-        onDemandEnabled: Bool
+        isOnDemandEnabled: Bool
     ) async throws(TunnelsServiceError) -> TunnelContainer {
         guard let name = tunnelConfiguration.name, !name.isEmpty else {
             throw .emptyName
@@ -159,9 +160,9 @@ extension TunnelsService {
 
         let manager = store.makeProfile()
         manager.set(tunnelConfiguration: tunnelConfiguration)
-        manager.isEnabled = onDemandEnabled
+        manager.isEnabled = true
         manager.onDemandRules = [Self.connectOnDemandRule()]
-        manager.isOnDemandEnabled = true
+        manager.isOnDemandEnabled = isOnDemandEnabled
 
         do {
             try await performingOwnWrite { try await manager.saveToPreferences() }
@@ -176,15 +177,25 @@ extension TunnelsService {
         return tunnel
     }
 
+    /// Enables the profile with on-demand on, or disables it with on-demand off.
     func set(onDemandEnabled: Bool, for tunnel: TunnelContainer) async throws(TunnelsServiceError) {
+        try await save(tunnel, isEnabled: onDemandEnabled, isOnDemandEnabled: onDemandEnabled)
+    }
+
+    /// Saves the profile enabled or not, with on-demand on or off, and reads it back as the system keeps it. A save the
+    /// system refuses leaves the profile as it was, in memory too, so the next call tries the change again.
+    func save(_ tunnel: TunnelContainer, isEnabled: Bool, isOnDemandEnabled: Bool) async throws(TunnelsServiceError) {
         let manager = tunnel.tunnelProvider
-        manager.isOnDemandEnabled = onDemandEnabled
-        manager.isEnabled = onDemandEnabled
+        let (wasEnabled, wasOnDemandEnabled) = (manager.isEnabled, manager.isOnDemandEnabled)
+        manager.isOnDemandEnabled = isOnDemandEnabled
+        manager.isEnabled = isEnabled
 
         do {
             try await performingOwnWrite { try await manager.saveToPreferences() }
         } catch {
             logger.error("Modify: Saving configuration failed: \(error.logDescription, privacy: .public)")
+            manager.isEnabled = wasEnabled
+            manager.isOnDemandEnabled = wasOnDemandEnabled
             throw .addTunnelFailed(systemError: error)
         }
 

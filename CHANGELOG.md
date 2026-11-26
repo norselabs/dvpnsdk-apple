@@ -27,6 +27,10 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 - `NodeCatalogClient.cityServers(cityID, nodeTypes, offset)`: a page of a city's servers, at most
   `NodeCatalogClient.cityServersPageSize` (100) from `offset` (a negative one counts as 0); a shorter page is the
   last.
+- Connect On Demand: `TunnelSettingsProviding.isConnectOnDemandEnabled` (default `true`, as before) is read at every
+  start, `restart()` included. Off, a start enables the profile with the system's on-demand off, so a tunnel that
+  drops stays down. `TunnelManager.setConnectOnDemand(_:)` applies a change to the saved profile without starting or
+  stopping the tunnel; turned on while the tunnel is down, it waits for the next start.
 
 ### Changed
 

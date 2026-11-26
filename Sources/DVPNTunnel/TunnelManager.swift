@@ -115,14 +115,14 @@ public extension TunnelManager {
 
 // MARK: - Start / stop
 
-extension TunnelManager {
+public extension TunnelManager {
     /// Starts the tunnel engine that serves the credentials' node type. Returns once connected (and,
     /// for the WireGuard family, once the first handshake is seen).
     ///
     /// One start runs at a time: a start begins once the one before it has ended. Cancelling the calling task, or a
     /// `stop()` while the start runs, ends it with `.cancelled`: what it began is stopped, on-demand is turned off, and
     /// no error is sent on `events()`.
-    public func start(from credentials: ConnectionCredentials) async throws(TunnelsServiceError) {
+    func start(from credentials: ConnectionCredentials) async throws(TunnelsServiceError) {
         try await inStartTurn { () async throws(TunnelsServiceError) in
             guard !isStartCancelled else { throw .cancelled }
             try checkAddress(of: credentials)
@@ -142,22 +142,35 @@ extension TunnelManager {
 
     /// Disables on-demand and stops the managed tunnel. Returns once it is disconnected. A start under way ends with
     /// `.cancelled`.
-    public func stop() async throws(TunnelsServiceError) {
+    func stop() async throws(TunnelsServiceError) {
         currentStart?.isStopped = true
         let service = try await loadService()
         await service.startDeactivationOfActiveTunnel()
     }
 
-    func startActivation(of tunnel: TunnelContainer) async throws(TunnelsServiceError) {
-        let service = try await loadService()
-        try await service.set(onDemandEnabled: true, for: tunnel)
-        try await activate(tunnel, in: service)
-    }
-
-    func startDeactivation(of tunnel: TunnelContainer) async throws(TunnelsServiceError) {
-        let service = try await loadService()
-        try await service.set(onDemandEnabled: false, for: tunnel)
-        await service.startDeactivation(of: tunnel)
+    /// Applies Connect On Demand to the saved profile at once and leaves the tunnel as it is: nothing starts or stops.
+    /// Off turns the system's on-demand off, so a tunnel that drops stays down; it always saves, as a refused save may
+    /// have left the profile in memory unlike the system's. On turns it on only while the profile is enabled and the
+    /// tunnel is up (connecting, connected or reconnecting), read afresh: on a tunnel that is down, or that a `stop()`
+    /// under way has disabled, it would make the system start it, so the next start turns it on. Every start reads the
+    /// setting from `TunnelSettingsProviding.isConnectOnDemandEnabled`: store it there first. Throws when the system
+    /// refuses the save; with no profile yet there is nothing to change.
+    ///
+    /// It takes its turn as a start does, so it never saves the profile while a start or another change saves it: a
+    /// change made during a start applies once the start has ended, to the tunnel the start left.
+    func setConnectOnDemand(_ isEnabled: Bool) async throws(TunnelsServiceError) {
+        try await inStartTurn { () async throws(TunnelsServiceError) in
+            let service = try await loadService()
+            guard let tunnel = service.tunnels.last else { return }
+            let profile = tunnel.tunnelProvider
+            if isEnabled {
+                tunnel.refreshStatus()
+                let isUp = [.connecting, .connected, .reasserting].contains(tunnel.status)
+                guard !profile.isOnDemandEnabled, profile.isEnabled, isUp else { return }
+            }
+            logger.notice("Connect On Demand \(isEnabled ? "on" : "off", privacy: .public) for '\(tunnel.name, privacy: .public)'")
+            try await service.save(tunnel, isEnabled: profile.isEnabled, isOnDemandEnabled: isEnabled)
+        }
     }
 }
 
@@ -211,12 +224,15 @@ extension TunnelManager {
         if let existing = service.tunnels.last {
             try await service.modify(
                 tunnel: existing,
-                isOnDemandEnabled: true,
+                isOnDemandEnabled: storage.isConnectOnDemandEnabled,
                 tunnelConfiguration: tunnelConfiguration
             )
             tunnel = existing
         } else {
-            tunnel = try await service.add(tunnelConfiguration: tunnelConfiguration, onDemandEnabled: true)
+            tunnel = try await service.add(
+                tunnelConfiguration: tunnelConfiguration,
+                isOnDemandEnabled: storage.isConnectOnDemandEnabled
+            )
         }
 
         try await activate(tunnel, in: service)
@@ -299,7 +315,7 @@ extension TunnelManager {
             logger.error("Failed to store Xray configuration: \(error.logDescription, privacy: .public)")
             throw .addTunnelFailed(systemError: error)
         }
-        let tunnel = try await service.startProxyTunnel(descriptor, onDemandEnabled: true)
+        let tunnel = try await service.startProxyTunnel(descriptor, isOnDemandEnabled: storage.isConnectOnDemandEnabled)
         try await activate(tunnel, in: service)
     }
 }
@@ -402,7 +418,7 @@ extension TunnelManager {
     }
 
     private func activateInTurn(_ tunnel: TunnelContainer, in service: TunnelsService) async throws(TunnelsServiceError) {
-        // The profile was saved with on-demand on: a start cancelled by now must not leave the system starting it.
+        // The profile may be saved with on-demand on: a start cancelled by now must not leave the system starting it.
         guard !isStartCancelled else { return try await endCancelledStart(of: tunnel, in: service) }
         let isProxyEngine = tunnel.descriptor?.id == .xray || tunnel.descriptor?.id == .hysteria
         if isProxyEngine { ProxyStartErrorStore.clear() }
@@ -415,7 +431,7 @@ extension TunnelManager {
             if isProxyEngine, let recorded = ProxyStartErrorStore.load() {
                 error = .startingFailed(systemError: NSError.newError(recorded.message))
             }
-            // Every connect saved the profile with on-demand on. A start that failed must not leave the
+            // A connect with Connect On Demand on saved the profile with on-demand on. A start that failed must not leave the
             // system retrying it in the background while the app shows "disconnected", and one that timed
             // out may still be connecting: stop both, as the handshake timeout below does.
             // A start that failed wrote its provider's log file, and its tunnel is down, so nothing is announced. One

@@ -57,7 +57,7 @@ extension TunnelManager {
             throw .addTunnelFailed(systemError: error)
         }
 
-        let tunnel = try await service.startProxyTunnel(descriptor, onDemandEnabled: true)
+        let tunnel = try await service.startProxyTunnel(descriptor, isOnDemandEnabled: storage.isConnectOnDemandEnabled)
         try await activate(tunnel, in: service)
     }
 }

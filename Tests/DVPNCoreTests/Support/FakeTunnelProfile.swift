@@ -162,4 +162,9 @@ final class FakeTunnelProfileStore: TunnelProfileStore {
 
 final class FakeTunnelSettings: TunnelSettingsProviding {
     let selectedDNS: DNSServerType = .cloudflare
+    let isConnectOnDemandEnabled: Bool
+
+    init(isConnectOnDemandEnabled: Bool = true) {
+        self.isConnectOnDemandEnabled = isConnectOnDemandEnabled
+    }
 }
