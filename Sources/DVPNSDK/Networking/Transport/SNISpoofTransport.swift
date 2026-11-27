@@ -248,6 +248,7 @@ private extension SNISpoofTransport {
 
         // A body leaves with the request's one write; a GET starts with its answer, as URLSession counts them.
         if request.httpBody?.isEmpty == false { progress?.markStarted(.body) }
+        progress?.markRequestBegan()
         try await sendAll(connection, data: encode(request: request, url: url, sni: sni))
         return try await receiveAll(connection)
     }

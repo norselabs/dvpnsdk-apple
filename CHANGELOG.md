@@ -7,6 +7,12 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 
 ### Added
 
+- `APITarget.isSentAtMostOnce` (`false` by default): a request the backend must get at most once. Once it may have
+  reached an endpoint (its first bytes went out, or any answer came, a 408 or 5xx included), `MirroredTransport` sends
+  it to no other endpoint, a mirror or the primary, nor to the same one again, and it ends with that endpoint's answer
+  or failure; a silent endpoint's GET marked so is not raced. A send whose connection never came up still goes to
+  another endpoint.
+
 - `TunnelsServiceError.cancelled`: cancelling the task of `TunnelManager.start(from:)` or `restart()`, or calling
   `stop()` while one runs, ends it with this error. What the start began is stopped, on-demand is turned off, and
   no error is sent on `events()`. A `switch` over `TunnelsServiceError` must handle the new case.

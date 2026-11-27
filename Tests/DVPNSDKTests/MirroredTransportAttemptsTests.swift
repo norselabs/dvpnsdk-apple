@@ -14,12 +14,14 @@ struct MirroredTransportAttemptsTests {
     struct Target: APITarget {
         var method = HTTPMethod.get
         var payload = RequestPayload.none
+        var isSentAtMostOnce = false
         var path: String { "server" }
     }
 
-    /// How far the primary has got, as the test says.
+    /// How far the primary has got, as the test says: its start, and whether its ended send may have reached it.
     private final class Start {
         var value: RequestProgress.Start?
+        var mayHaveLeft = false
     }
 
     private static let body = RequestPayload.json(["name": "value"])
@@ -32,7 +34,8 @@ struct MirroredTransportAttemptsTests {
             request: APIRequest(target: target, timeoutInterval: limit),
             silence: 5,
             primaryFailure: PrimaryFailure(),
-            primaryStart: { start.value }
+            primaryStart: { start.value },
+            primaryMayHaveLeft: { start.mayHaveLeft }
         )
     }
 
@@ -177,6 +180,75 @@ struct MirroredTransportAttemptsTests {
 
         #expect(try attempts.step(after: .primary(.failure(refused))) == .askMirror)
         #expect(try attempts.step(after: .silent) == .wait)
+    }
+
+    // MARK: Sent at most once
+
+    private static let once = Target(method: .post, payload: body, isSentAtMostOnce: true)
+
+    /// A request sent at most once whose primary failed hard after it may have reached it (its first bytes went out)
+    /// ends with that failure, and no mirror has it; one whose connection never came up still goes to a mirror, and so
+    /// does any other request, as before.
+    @Test
+    func aPrimaryHardFailureAfterTheRequestMayHaveLeftEndsARequestSentAtMostOnce() throws {
+        let left = Start()
+        left.mayHaveLeft = true
+        var once = attempts(Self.once, start: left)
+        #expect(throws: HardFailure.self) { try once.step(after: .primary(.failure(refused))) }
+
+        var neverConnected = attempts(Self.once)
+        #expect(try neverConnected.step(after: .primary(.failure(refused))) == .askMirror)
+
+        var other = attempts(Target(method: .post, payload: Self.body), start: left)
+        #expect(try other.step(after: .primary(.failure(refused))) == .askMirror)
+    }
+
+    /// The primary's 408 or 5xx is an answer: a request sent at most once ends with it, whatever its send showed.
+    @Test
+    func aPrimaryServerErrorEndsARequestSentAtMostOnce() throws {
+        var attempts = attempts(Self.once)
+        let serverError = HardFailure.answer(APIResponse(status: 502, body: Data(), sentToken: nil))
+
+        #expect(throws: HardFailure.self) { try attempts.step(after: .primary(.failure(serverError))) }
+    }
+
+    /// A primary that fails hard during the lookup after it may have had a request sent at most once ends it there: the
+    /// mirror found later is not asked.
+    @Test
+    func aPrimaryFailureDuringTheLookupEndsARequestSentAtMostOnceItMayHave() throws {
+        let start = Start()
+        var attempts = attempts(Self.once, start: start)
+        #expect(try attempts.step(after: .silent) == .lookForMirror)
+
+        start.mayHaveLeft = true
+
+        #expect(throws: HardFailure.self) { try attempts.step(after: .primary(.failure(refused))) }
+    }
+
+    /// A primary cancelled for the mirror whose send may have reached it, with no body taken yet, keeps a request sent
+    /// at most once: it ends as a timeout. Any other request goes to the mirror, as before.
+    @Test
+    func aPrimaryCancelledAfterItMayHaveHadARequestSentAtMostOnceEndsItAsATimeout() throws {
+        let left = Start()
+        var once = attempts(Self.once, start: left)
+        _ = try once.step(after: .silent)
+        #expect(try once.step(after: .mirrorReady(Self.mirror)) == .cancelPrimary)
+        left.mayHaveLeft = true
+        #expect(throws: APIError.unreachable(.timedOut)) { try once.step(after: .primary(.failure(CancellationError()))) }
+
+        var other = attempts(Target(method: .post, payload: Self.body), start: left)
+        _ = try other.step(after: .silent)
+        _ = try other.step(after: .mirrorReady(Self.mirror))
+        #expect(try other.step(after: .primary(.failure(CancellationError()))) == .askMirror)
+    }
+
+    /// A silent primary's GET sent at most once is never raced: the primary is cancelled for the mirror first.
+    @Test
+    func aSilentPrimarysGETSentAtMostOnceIsNotRaced() throws {
+        var attempts = attempts(Target(isSentAtMostOnce: true))
+        _ = try attempts.step(after: .silent)
+
+        #expect(try attempts.step(after: .mirrorReady(Self.mirror)) == .cancelPrimary)
     }
 }
 
@@ -371,5 +443,69 @@ extension MirroredTransportAttemptsTests {
         #expect(attempts.primaryFailure.value.map(MirroredTransport.describeFailure) == "unreachable -1011")
         _ = try attempts.step(after: .mirror(.failure(refused)))
         #expect(throws: APIError.unreachable(.badServerResponse)) { try attempts.step(after: .mirrorReady(nil)) }
+    }
+
+    // MARK: Sent at most once, mirror first
+
+    /// A silent mirror's GET sent at most once is stopped for the primary, never raced; one whose mirror is still being
+    /// looked up is handed over to the primary, and the mirror found later waits.
+    @Test
+    func aSilentMirrorsGETSentAtMostOnceIsNotRaced() throws {
+        var sending = mirrorFirst(Target(isSentAtMostOnce: true))
+        _ = try sending.step(after: .mirrorReady(Self.mirror))
+        #expect(try sending.step(after: .silent) == .stopMirror)
+
+        var lookingUp = mirrorFirst(Target(isSentAtMostOnce: true))
+        #expect(try lookingUp.step(after: .silent) == .askPrimary)
+        #expect(try lookingUp.step(after: .mirrorReady(Self.mirror)) == .wait)
+    }
+
+    /// A mirror stopped for the primary whose send may have reached it, with no body taken yet, keeps a request sent at
+    /// most once: it ends as a timeout.
+    @Test
+    func aMirrorStoppedAfterItMayHaveHadARequestSentAtMostOnceEndsItAsATimeout() throws {
+        var attempts = mirrorFirst(Self.once)
+        _ = try attempts.step(after: .mirrorReady(Self.mirror))
+        _ = try attempts.step(after: .silent)
+
+        attempts.mirrorProgress.markRequestBegan()
+
+        #expect(throws: APIError.unreachable(.timedOut)) { try attempts.step(after: .mirror(.failure(CancellationError()))) }
+    }
+
+    /// A mirror that fails hard after it may have had a request sent at most once gives way to no other mirror, and an
+    /// SNI mirror's failure to the primary neither; one whose connection never came up still does.
+    @Test
+    func aMirrorFailureAfterItMayHaveHadARequestSentAtMostOnceEndsIt() throws {
+        var hardFailure = mirrorFirst(Self.once)
+        _ = try hardFailure.step(after: .mirrorReady(Self.mirror))
+        hardFailure.mirrorProgress.markRequestBegan()
+        #expect(throws: HardFailure.self) { try hardFailure.step(after: .mirror(.failure(refused))) }
+
+        let lost = SNISpoofTransport.TransportError.receiveFailed(URLError(.networkConnectionLost))
+        var sniFailure = mirrorFirst(Self.once)
+        _ = try sniFailure.step(after: .mirrorReady(Self.mirror))
+        sniFailure.mirrorProgress.markRequestBegan()
+        #expect(throws: SNISpoofTransport.TransportError.self) { try sniFailure.step(after: .mirror(.failure(lost))) }
+
+        var neverConnected = mirrorFirst(Self.once)
+        _ = try neverConnected.step(after: .mirrorReady(Self.mirror))
+        #expect(try neverConnected.step(after: .mirror(.failure(refused))) == .lookForMirror(dropping: Self.mirror))
+        _ = try neverConnected.step(after: .mirrorReady(Self.mirror))
+        let unreachable = SNISpoofTransport.TransportError.connectionFailed(URLError(.timedOut))
+        #expect(try neverConnected.step(after: .mirror(.failure(unreachable))) == .askPrimary)
+    }
+
+    /// A primary handed a request sent at most once whose send may have reached it, with no body taken yet, keeps it:
+    /// its failure is the request's, and the mirror found later never has it.
+    @Test
+    func aPrimaryThatMayHaveHadARequestSentAtMostOnceNeverGivesItBackToTheMirror() throws {
+        var attempts = mirrorFirst(Self.once)
+        _ = try attempts.step(after: .silent)
+        _ = try attempts.step(after: .mirrorReady(Self.mirror))
+
+        attempts.primaryProgress.markRequestBegan()
+
+        #expect(throws: HardFailure.self) { try attempts.step(after: .primary(.failure(refused))) }
     }
 }

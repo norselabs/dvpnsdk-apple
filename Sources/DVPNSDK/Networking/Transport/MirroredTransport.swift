@@ -16,7 +16,8 @@ private let log = Logger.sdk(category: "http")
 /// silent past the configuration's `mirrorRequestTimeout` (`sendViaPrimaryThenMirror` has the rules). Later requests go
 /// to a mirror that answered until `refreshEndpoint` finds the primary again, or until the primary answers for a mirror
 /// that stays silent as long (`sendViaMirrorThenPrimary`). The primary, the mirror resolution and the mirror attempts
-/// share the request's timeout.
+/// share the request's timeout. A request sent at most once (`APITarget.isSentAtMostOnce`) goes to another endpoint
+/// only after a send that never reached its own (`RequestProgress.mayHaveLeft`), and is never raced.
 public final class MirroredTransport: APITransport, Sendable {
     private let session: URLSession
     /// Configures the throwaway session of a request whose answer depends on the network path (`/ip`).
@@ -165,7 +166,8 @@ private extension MirroredTransport {
             request: request,
             silence: configuration.mirrorRequestTimeout,
             primaryFailure: primaryFailure,
-            primaryStart: { progress.start }
+            primaryStart: { progress.start },
+            primaryMayHaveLeft: { progress.mayHaveLeft }
         )
         let silenceEnds = clock.sleep(endingIn: .seconds(attempts.silence))
         let resolver = resolver
@@ -364,13 +366,20 @@ private extension MirroredTransport {
 // MARK: - Mirror path
 
 private extension MirroredTransport {
-    /// The resolved mirror's answer to `request`, after one more mirror when `retryOnFailure` and it fails hard.
+    /// The resolved mirror's answer to `request`, after one more mirror when `retryOnFailure` and it fails hard, unless
+    /// the request is sent at most once and the first mirror may have it.
     func sendViaMirror(_ request: APIRequest, headers: [String: String], retryOnFailure: Bool) async throws -> APIResponse {
         let path = request.target.loggedPath
         let resolved = try await resolver.currentMirror()
+        let progress = RequestProgress()
         do {
-            return try await send(request, headers: headers, to: resolved)
+            return try await send(request, headers: headers, to: resolved, progress: progress)
         } catch {
+            if retryOnFailure, Self.isHardFailure(error), !request.canBeSentAgain(after: progress.mayHaveLeft) {
+                log.error("sendViaMirror [\(path, privacy: .public)] mirror hard-failed (\(Self.describeFailure(error), privacy: .public)) after it may have had the request — not sent again")
+                await resolver.invalidate(resolved)
+                throw error
+            }
             if retryOnFailure, Self.isHardFailure(error) {
                 log.notice("sendViaMirror [\(path, privacy: .public)] mirror hard-failed (\(Self.describeFailure(error), privacy: .public)) — invalidating and re-resolving")
                 await resolver.invalidate(resolved)
