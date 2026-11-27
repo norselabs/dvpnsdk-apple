@@ -8,16 +8,18 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 ### Added
 
 - `DirectFirstTransport(configuration:fallback:connectLimit:)`: sends each request to `configuration.backendURL` first,
-  and through `fallback`, such as a `MirroredTransport`, only when that send never reached the host: its connection
-  never came up, or the host had not started on it within `connectLimit` (5 s by default), when the send is stopped. A
-  request that may have reached the host ends with the host's failure, unless it is a GET not marked sent at most once.
-  The host's answer, whatever its status, is the request's; the fallback gets what is left of the request's timeout.
+  and through `fallback`, such as a `MirroredTransport`, only when that send never reached the host. A send the host has
+  not started on (taken its body or begun its answer) within `connectLimit`, 5 s by default, is stopped; it goes through
+  `fallback` if its connection never came up, and ends as a timeout if the host may have it (a request without a body
+  shows no start before its answer). A request that may have reached the host ends with the host's failure, unless it is
+  a GET not marked sent at most once. The host's answer, whatever its status, is the request's; the fallback gets what
+  is left of the request's timeout.
 - `APITarget.isSentAtMostOnce` (`false` by default): a request the backend must get at most once. Once it may have
-  reached an endpoint (its first bytes went out, or any answer came, a 408 or 5xx included), `MirroredTransport` sends
-  it to no other endpoint, a mirror or the primary, nor to the same one again, and it ends with that endpoint's answer
-  or failure; a silent endpoint's GET marked so is not raced. A send whose connection never came up still goes to
-  another endpoint.
-
+  reached an endpoint (its first bytes went out, or any answer came, a 408 or 5xx included), `MirroredTransport` and
+  `DirectFirstTransport` send it to no other endpoint, nor to the same one again, and it ends with that endpoint's
+  answer or failure; a silent endpoint's GET marked so is not raced. A send whose connection never came up still goes to
+  another endpoint. Each send of it gets a fresh connection, so a pooled one the server already closed cannot take its
+  first bytes and then fail it.
 - `TunnelsServiceError.cancelled`: cancelling the task of `TunnelManager.start(from:)` or `restart()`, or calling
   `stop()` while one runs, ends it with this error. What the start began is stopped, on-demand is turned off, and
   no error is sent on `events()`. A `switch` over `TunnelsServiceError` must handle the new case.

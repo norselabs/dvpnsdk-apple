@@ -358,7 +358,7 @@ private extension MirroredTransport {
     func sendViaPrimary(_ request: APIRequest, headers: [String: String], progress: RequestProgress? = nil) async throws -> APIResponse {
         var urlRequest = try request.urlRequest(baseURL: configuration.backendURL)
         let sentToken = authorize(&urlRequest, with: headers)
-        return try await exchange(urlRequest, sentToken: sentToken, freshConnection: request.requiresFreshConnection, progress: progress)
+        return try await exchange(urlRequest, sentToken: sentToken, freshConnection: request.usesFreshConnection, progress: progress)
     }
 
     func pingPrimary() async -> Bool {
@@ -418,7 +418,7 @@ private extension MirroredTransport {
     func sendRegular(_ request: APIRequest, host: String, headers: [String: String], progress: RequestProgress?) async throws -> APIResponse {
         var urlRequest = try Self.urlRequest(for: request, on: configuration.backendURL, host: host)
         let sentToken = authorize(&urlRequest, with: headers)
-        return try await exchange(urlRequest, sentToken: sentToken, freshConnection: request.requiresFreshConnection, progress: progress)
+        return try await exchange(urlRequest, sentToken: sentToken, freshConnection: request.usesFreshConnection, progress: progress)
     }
 
     /// Sent as if DNS had resolved `sni` to `ip`: the SNI name is the URL's host, so it is both the ClientHello's name

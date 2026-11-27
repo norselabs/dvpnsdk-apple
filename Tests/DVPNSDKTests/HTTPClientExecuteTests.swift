@@ -50,6 +50,12 @@ struct HTTPClientExecuteTests {
                 deviceTokenProvider: Storage(deviceToken: token.map { DeviceToken(id: "token-id", token: $0) })
             ),
             sessionConfiguration: configuration,
+            // A fresh connection's session is stubbed as well.
+            freshSessionConfiguration: {
+                let fresh = URLSessionConfiguration.ephemeral
+                fresh.protocolClasses = [StubProtocol.self]
+                return fresh
+            },
             resolver: resolver,
             isReachable: isReachable,
             clock: clock

@@ -62,8 +62,10 @@ public final class DirectFirstTransport: APITransport, Sendable {
         let elapsed = clock.stopwatch()
         let target = "\(request.target.method.rawValue) \(request.target.loggedPath)"
         let progress = RequestProgress()
+        // A request that cannot be built for the host fails here, not on the fallback.
+        let urlRequest = try request.urlRequest(baseURL: configuration.backendURL)
         do {
-            let response = try await sendDirect(request, headers: headers, progress: progress)
+            let response = try await sendDirect(request, as: urlRequest, headers: headers, progress: progress)
             let answer = response.isSuccess ? "\(response.status)" : MirroredTransport.describe(.answer(status: response.status, body: response.body))
             log.notice("\(target, privacy: .public) direct: \(answer, privacy: .public) in \(MirroredTransport.elapsed(since: started), privacy: .public)")
             return response
@@ -94,14 +96,19 @@ public final class DirectFirstTransport: APITransport, Sendable {
 private extension DirectFirstTransport {
     /// The host's answer, whatever its status, or why there is none: `APIError.unreachable`, or `CancellationError`
     /// for a send stopped at the connect limit (`progress.isCancelled`) or a cancelled caller.
-    func sendDirect(_ request: APIRequest, headers: [String: String], progress: RequestProgress) async throws -> APIResponse {
-        var urlRequest = try request.urlRequest(baseURL: configuration.backendURL)
+    func sendDirect(
+        _ request: APIRequest,
+        as urlRequest: URLRequest,
+        headers: [String: String],
+        progress: RequestProgress
+    ) async throws -> APIResponse {
+        var urlRequest = urlRequest
         MirroredTransport.applyHeaders(headers, to: &urlRequest)
         let token = configuration.deviceTokenProvider?.deviceToken?.token
         if let token {
             urlRequest.setValue(token, forHTTPHeaderField: "x-device-token")
         }
-        let fresh = request.requiresFreshConnection
+        let fresh = request.usesFreshConnection
         let session = fresh ? .refusingRedirects(configuration: freshSessionConfiguration()) : session
         defer { if fresh { session.finishTasksAndInvalidate() } }
         let limitEnds = clock.sleep(endingIn: .seconds(connectLimit))
