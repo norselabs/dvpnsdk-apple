@@ -42,6 +42,8 @@ extension MirroredTransport {
         let primaryFailure: PrimaryFailure
         /// How far the primary has got on the request, if it started (`RequestProgress.start`).
         let primaryStart: () -> RequestProgress.Start?
+        /// Whether the primary's ended send may have reached it (`RequestProgress.mayHaveLeft`).
+        let primaryMayHaveLeft: () -> Bool
         var primaryHardFailure: HardFailure?
         /// A mirror is being looked up for a silent primary.
         var isLookingForMirror = false
@@ -80,6 +82,16 @@ extension MirroredTransport {
             let described = MirroredTransport.describeFailure(failure)
             primaryFailure.set(failure)
             primaryHardFailure = failure
+            // A request sent at most once that the primary may have, an answer or its first bytes, goes nowhere else.
+            let mayHaveLeft = if case .answer = failure {
+                true
+            } else {
+                primaryMayHaveLeft()
+            }
+            guard request.canBeSentAgain(after: mayHaveLeft) else {
+                log.error("send [\(path, privacy: .public)] primary hard-failed (\(described, privacy: .public)) after it may have had the request — not sent again")
+                throw failure
+            }
             if isMirrorAsked {
                 log.notice("send [\(path, privacy: .public)] primary hard-failed (\(described, privacy: .public)) — waiting for the mirror")
                 return .wait
@@ -127,7 +139,7 @@ extension MirroredTransport {
                 log.notice("send [\(path, privacy: .public)] primary started (\(start.logged, privacy: .public)) — waiting for its answer")
                 return .wait
             }
-            if request.target.method == .get {
+            if request.isSafeToRepeat {
                 log.notice("send [\(path, privacy: .public)] primary still silent — asking the mirror too")
                 isMirrorAsked = true
                 return .askMirror
@@ -157,7 +169,7 @@ extension MirroredTransport {
         private func hardFailure(of error: any Error) throws -> HardFailure {
             let path = path
             if isHandingOver, error is CancellationError {
-                guard primaryStart() == nil else {
+                guard primaryStart() == nil, request.canBeSentAgain(after: primaryMayHaveLeft()) else {
                     log.error("send [\(path, privacy: .public)] primary took the request as it was handed over — giving up")
                     throw APIError.unreachable(.timedOut)
                 }
@@ -289,7 +301,7 @@ extension MirroredTransport {
             switch (mirror, mirrorProgress.start) {
             case (.lookingUp, _):
                 isPrimaryAsked = true
-                if request.target.method == .get {
+                if request.isSafeToRepeat {
                     log.notice("send [\(path, privacy: .public)] no mirror after \(silence) s — asking the primary too")
                 } else {
                     log.notice("send [\(path, privacy: .public)] no mirror after \(silence) s — handing the request over to the primary")
@@ -299,7 +311,7 @@ extension MirroredTransport {
             case let (.sending, start?):
                 log.notice("send [\(path, privacy: .public)] mirror started (\(start.logged, privacy: .public)) — waiting for its answer")
                 return .wait
-            case (.sending, nil) where request.target.method == .get:
+            case (.sending, nil) where request.isSafeToRepeat:
                 log.notice("send [\(path, privacy: .public)] mirror silent for \(silence) s — asking the primary too")
                 isPrimaryAsked = true
                 return .askPrimary
@@ -320,13 +332,19 @@ extension MirroredTransport {
                 // However the stopped send ended, its body may have left in that moment: then it is never sent twice.
                 isStoppingMirror = false
                 mirror = .done
-                guard !mirrorProgress.hasStarted else {
+                guard !mirrorProgress.hasStarted, request.canBeSentAgain(after: mirrorProgress.mayHaveLeft) else {
                     log.error("send [\(path, privacy: .public)] mirror took the request as it was stopped — giving up")
                     throw APIError.unreachable(.timedOut)
                 }
                 isHandedOver = true
                 isPrimaryAsked = true
                 return .askPrimary
+            }
+            // A request sent at most once that this mirror may have goes nowhere else.
+            guard request.canBeSentAgain(after: mirrorProgress.mayHaveLeft) else {
+                log.error("send [\(path, privacy: .public)] mirror failed (\(described, privacy: .public)) after it may have had the request — not sent again")
+                mirror = .done
+                throw error
             }
             if MirroredTransport.isHardFailure(error), !hasDroppedAMirror {
                 log.notice("send [\(path, privacy: .public)] mirror hard-failed (\(described, privacy: .public)) — looking up another")
@@ -358,8 +376,11 @@ extension MirroredTransport {
             } else if let error = error as? APIError {
                 primaryFailure.set(.error(error))
             }
-            // A primary that took the body may be acting on it: the request ends with its failure.
-            if isHandedOver, primaryProgress.hasStarted { throw error }
+            // A primary that took the body may be acting on it, and one that may have a request sent at most once may
+            // too: the request ends with its failure.
+            if isHandedOver, primaryProgress.hasStarted || !request.canBeSentAgain(after: primaryProgress.mayHaveLeft) {
+                throw error
+            }
             switch mirror {
             case let .found(route):
                 log.notice("send [\(path, privacy: .public)] primary failed (\(described, privacy: .public)) before taking the request — back to the mirror")
@@ -393,5 +414,18 @@ extension APIRequest {
     var canBeHandedOver: Bool {
         if target.payload.jsonBody != nil { return true }
         return target.method == .get
+    }
+
+    /// Whether the request is safe to send again whatever an endpoint did with it: a GET, unless it is sent at most once.
+    /// A silent endpoint's goes to the other too, the first answer winning (`MirroredTransport`), and one a direct host
+    /// failed goes to the fallback (`DirectFirstTransport`).
+    var isSafeToRepeat: Bool {
+        target.method == .get && !target.isSentAtMostOnce
+    }
+
+    /// Whether the request may go to another endpoint after a send that `mayHaveLeft` (`RequestProgress`): always,
+    /// unless it is sent at most once and that send may have reached its endpoint.
+    func canBeSentAgain(after mayHaveLeft: Bool) -> Bool {
+        !(target.isSentAtMostOnce && mayHaveLeft)
     }
 }

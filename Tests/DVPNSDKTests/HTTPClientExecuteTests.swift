@@ -17,10 +17,11 @@ struct HTTPClientExecuteTests {
         var reportsDeviceState = true
         var method = HTTPMethod.get
         var payload = RequestPayload.none
+        var isSentAtMostOnce = false
         var path: String { "server" }
     }
 
-    private struct Answer: Decodable, Equatable {
+    struct Answer: Decodable, Equatable {
         let origin: String
     }
 
@@ -31,7 +32,7 @@ struct HTTPClientExecuteTests {
     private let request = APIRequest(target: Target(), timeoutInterval: 5)
 
     /// `resolver`, when given, replaces the one built for `mirror`.
-    private func makeClient(
+    func makeClient(
         primary: URL = URL(string: "https://primary.test")!,
         mirror: MirrorResolver.Resolved?,
         resolver: MirrorResolver? = nil,
@@ -49,6 +50,12 @@ struct HTTPClientExecuteTests {
                 deviceTokenProvider: Storage(deviceToken: token.map { DeviceToken(id: "token-id", token: $0) })
             ),
             sessionConfiguration: configuration,
+            // A fresh connection's session is stubbed as well.
+            freshSessionConfiguration: {
+                let fresh = URLSessionConfiguration.ephemeral
+                fresh.protocolClasses = [StubProtocol.self]
+                return fresh
+            },
             resolver: resolver,
             isReachable: isReachable,
             clock: clock
@@ -632,7 +639,7 @@ private func firstEvent(of events: AsyncStream<DeviceEvent>, within limit: Durat
 
 /// Answers every request from `answers`, keyed by host, and records the hosts asked; a loopback server's requests go to
 /// it. `@unchecked` because URLProtocol is not Sendable; the serialized suite is the only writer.
-private final class StubProtocol: URLProtocol, @unchecked Sendable {
+final class StubProtocol: URLProtocol, @unchecked Sendable {
     indirect enum Answer: Sendable {
         case json(String)
         /// A status with `body`, such as the backend's `{"error": …}`.

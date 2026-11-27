@@ -23,6 +23,14 @@ public struct APIRequest: Sendable {
 }
 
 extension APIRequest {
+    /// Whether each send gets a brand-new connection: when asked, and for a request sent at most once, which a pooled
+    /// connection the server already closed could take the first bytes of and then fail, with no other endpoint left.
+    var usesFreshConnection: Bool {
+        requiresFreshConnection || target.isSentAtMostOnce
+    }
+}
+
+extension APIRequest {
     /// The `URLRequest` for the target on `baseURL`: path, method, query or JSON body, no caching.
     func urlRequest(baseURL: URL) throws -> URLRequest {
         var url = target.path.isEmpty ? baseURL : baseURL.appendingPathComponent(target.path)

@@ -45,6 +45,37 @@ struct RequestProgressTests {
         #expect(!progress.hasStarted)
     }
 
+    /// A request with no body that reached a server which then failed it, answering nothing, may have left: the server
+    /// had its request line and headers, which `start` cannot see. URLSession's metrics say so before the send ends.
+    @Test
+    func aRequestThatReachedTheServerMayHaveLeftWithNoStart() async throws {
+        let server = try LoopbackServer()
+        let progress = RequestProgress()
+        let task = try await send(method: "POST", body: nil, to: server.start(), watchedBy: progress)
+        try await eventually { server.requestCount == 1 }
+
+        server.stop()
+        _ = await task.result
+        #expect(!progress.hasStarted)
+        #expect(progress.mayHaveLeft)
+    }
+
+    /// A send whose connection never came up has not left, as soon as it ends: what lets a request with a body go to
+    /// another endpoint.
+    @Test
+    func aSendWhoseConnectionNeverCameUpHasNotLeft() async throws {
+        let server = try LoopbackServer()
+        let url = try await server.start()
+        server.stop()
+        // The port refuses from now on.
+        try await Task.sleep(for: .milliseconds(100))
+        let progress = RequestProgress()
+
+        let result = await send(method: "POST", body: Data(#"{"name":"value"}"#.utf8), to: url, watchedBy: progress).result
+        #expect(throws: URLError.self) { try result.get() }
+        #expect(!progress.mayHaveLeft)
+    }
+
     /// A stop stops the send's connection, also one attached after it.
     @Test
     func aStopStopsTheSendsConnection() {
@@ -87,6 +118,7 @@ struct RequestProgressTests {
         // Time for a request to arrive, had one been sent.
         try await Task.sleep(for: .milliseconds(100))
         #expect(server.requestCount == 0)
+        #expect(!progress.mayHaveLeft)
     }
 
     private func send(method: String, body: Data?, to url: URL, watchedBy progress: RequestProgress) -> Task<Void, any Error> {
