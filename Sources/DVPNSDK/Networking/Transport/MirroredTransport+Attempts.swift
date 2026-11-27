@@ -139,7 +139,7 @@ extension MirroredTransport {
                 log.notice("send [\(path, privacy: .public)] primary started (\(start.logged, privacy: .public)) — waiting for its answer")
                 return .wait
             }
-            if request.isRacedWhenSilent {
+            if request.isSafeToRepeat {
                 log.notice("send [\(path, privacy: .public)] primary still silent — asking the mirror too")
                 isMirrorAsked = true
                 return .askMirror
@@ -301,7 +301,7 @@ extension MirroredTransport {
             switch (mirror, mirrorProgress.start) {
             case (.lookingUp, _):
                 isPrimaryAsked = true
-                if request.isRacedWhenSilent {
+                if request.isSafeToRepeat {
                     log.notice("send [\(path, privacy: .public)] no mirror after \(silence) s — asking the primary too")
                 } else {
                     log.notice("send [\(path, privacy: .public)] no mirror after \(silence) s — handing the request over to the primary")
@@ -311,7 +311,7 @@ extension MirroredTransport {
             case let (.sending, start?):
                 log.notice("send [\(path, privacy: .public)] mirror started (\(start.logged, privacy: .public)) — waiting for its answer")
                 return .wait
-            case (.sending, nil) where request.isRacedWhenSilent:
+            case (.sending, nil) where request.isSafeToRepeat:
                 log.notice("send [\(path, privacy: .public)] mirror silent for \(silence) s — asking the primary too")
                 isPrimaryAsked = true
                 return .askPrimary
@@ -416,9 +416,10 @@ extension APIRequest {
         return target.method == .get
     }
 
-    /// Whether a silent endpoint's request goes to the other too, the first answer winning: a GET, which is safe to
-    /// repeat, unless it is sent at most once.
-    var isRacedWhenSilent: Bool {
+    /// Whether the request is safe to send again whatever an endpoint did with it: a GET, unless it is sent at most once.
+    /// A silent endpoint's goes to the other too, the first answer winning (`MirroredTransport`), and one a direct host
+    /// failed goes to the fallback (`DirectFirstTransport`).
+    var isSafeToRepeat: Bool {
         target.method == .get && !target.isSentAtMostOnce
     }
 

@@ -324,12 +324,18 @@ private extension MirroredTransport {
     }
 }
 
-private extension Clock<Duration> {
+extension Clock<Duration> {
     /// A sleep that ends `duration` from now, however late it starts: a request's deadline, and its primary's time to
     /// start on it, count from the request's start, not from when their tasks first run.
     func sleep(endingIn duration: Duration) -> @Sendable () async throws -> Void {
         let end = now.advanced(by: duration)
         return { try await sleep(until: end, tolerance: nil) }
+    }
+
+    /// The time since now, each time it is asked.
+    func stopwatch() -> @Sendable () -> Duration {
+        let start = now
+        return { start.duration(to: now) }
     }
 }
 

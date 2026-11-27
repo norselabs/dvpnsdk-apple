@@ -7,6 +7,11 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 
 ### Added
 
+- `DirectFirstTransport(configuration:fallback:connectLimit:)`: sends each request to `configuration.backendURL` first,
+  and through `fallback`, such as a `MirroredTransport`, only when that send never reached the host: its connection
+  never came up, or the host had not started on it within `connectLimit` (5 s by default), when the send is stopped. A
+  request that may have reached the host ends with the host's failure, unless it is a GET not marked sent at most once.
+  The host's answer, whatever its status, is the request's; the fallback gets what is left of the request's timeout.
 - `APITarget.isSentAtMostOnce` (`false` by default): a request the backend must get at most once. Once it may have
   reached an endpoint (its first bytes went out, or any answer came, a 408 or 5xx included), `MirroredTransport` sends
   it to no other endpoint, a mirror or the primary, nor to the same one again, and it ends with that endpoint's answer
