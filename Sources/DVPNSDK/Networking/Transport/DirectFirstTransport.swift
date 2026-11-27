@@ -81,7 +81,8 @@ public final class DirectFirstTransport: APITransport, Sendable {
                 throw isCutShort ? APIError.unreachable(.timedOut) : error
             }
             let left = request.timeoutInterval - Self.seconds(elapsed())
-            log.notice("\(target, privacy: .public) direct: \(described, privacy: .public) after \(took, privacy: .public) — through the fallback, \(left) s left")
+            let shownLeft = (left * 10).rounded() / 10
+            log.notice("\(target, privacy: .public) direct: \(described, privacy: .public) after \(took, privacy: .public) — through the fallback, \(shownLeft) s left")
             guard left > 0 else { throw APIError.unreachable(.timedOut) }
             let rest = APIRequest(target: request.target, timeoutInterval: left, requiresFreshConnection: request.requiresFreshConnection)
             return try await fallback.send(rest, headers: headers)
