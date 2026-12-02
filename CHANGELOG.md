@@ -64,6 +64,15 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 - `TLSLeafProbe` waits, within its timeout, while the device has no network (a network change under way) instead of
   failing at once; a refused connection still fails at once. The extension logs the probe's wait, its second
   handshake and the security it chose at the `notice` level.
+- A subclass of `SplitTunnelProxyProvider` that overrides `handleAppMessage(_:)` now has to return `super`'s answer
+  for the messages it does not handle itself: `SplitTunnelManager` takes only the message itself as the setting
+  read, and restarts a proxy that answers anything else.
+
+### Fixed
+
+- `SplitTunnelManager.apply(_:)` restarts a running proxy that answers the new setting's message with anything but
+  that message, nothing included. Such an answer counted as the setting taken, so the proxy could keep the old one
+  until its next start.
 
 ## 0.6.0 (2026-11-23)
 

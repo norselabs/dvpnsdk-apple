@@ -78,5 +78,8 @@ struct SplitTunnelTrafficTests {
         #expect(SplitTunnelMessage(data: SplitTunnelMessage.reloadSettings.data) == .reloadSettings)
         #expect(SplitTunnelMessage(data: Data([0])) == nil)
         #expect(SplitTunnelMessage(data: Data()) == nil)
+        // A slice of a larger buffer, whose first index is not 0.
+        let buffer = Data([9]) + SplitTunnelMessage.reloadSettings.data
+        #expect(SplitTunnelMessage(data: buffer.dropFirst()) == .reloadSettings)
     }
 }

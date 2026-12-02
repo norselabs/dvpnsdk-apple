@@ -104,7 +104,7 @@ public enum SplitTunnelMessage: UInt8, Sendable {
     public var data: Data { Data([rawValue]) }
 
     public init?(data: Data) {
-        guard data.count == 1, let message = Self(rawValue: data[0]) else { return nil }
+        guard data.count == 1, let byte = data.first, let message = Self(rawValue: byte) else { return nil }
         self = message
     }
 }
