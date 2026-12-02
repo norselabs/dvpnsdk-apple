@@ -27,6 +27,8 @@ final class FakeSplitTunnelProfile: SplitTunnelProfile {
     var saveError: (any Error)?
     var startError: (any Error)?
     var messageError: (any Error)?
+    /// Answers each message with nothing instead of the message back.
+    var answersMessagesWithNothing = false
     /// Runs after each save the system accepts.
     var onSave: ((FakeSplitTunnelProfile) -> Void)?
 
@@ -64,7 +66,7 @@ final class FakeSplitTunnelProfile: SplitTunnelProfile {
     func sendMessage(_ data: Data) async throws -> Data? {
         messages.append(data)
         if let messageError { throw messageError }
-        return data
+        return answersMessagesWithNothing ? nil : data
     }
 }
 

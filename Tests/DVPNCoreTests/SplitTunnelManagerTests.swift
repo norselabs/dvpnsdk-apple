@@ -61,8 +61,7 @@ struct SplitTunnelManagerTests {
         #expect(existing.stops == 0 && existing.starts == 0)
     }
 
-    /// A change reaches the running proxy as a message, without a second configuration and without the restart that
-    /// crashed the extension.
+    /// A change reaches the running proxy as a message, without a second configuration or a restart.
     @Test
     func aChangeReachesTheRunningProxyAsAMessage() async throws {
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -89,6 +88,23 @@ struct SplitTunnelManagerTests {
         try await manager.apply(SplitTunnelSettings(mode: .allowSelected, apps: ["com.apple.Safari"]))
 
         #expect(existing.stops == 1 && existing.starts == 1)
+        #expect(existing.connectionStatus == .connected)
+    }
+
+    /// A running proxy that answers the message with nothing, instead of the message back, has not taken the change:
+    /// it is restarted, as one that does not answer at all is.
+    @Test
+    func aProxyThatAnswersNothingIsRestarted() async throws {
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let existing = FakeSplitTunnelProfile(providerBundleID: extensionID, status: .connected)
+        existing.answersMessagesWithNothing = true
+        let (manager, _) = makeManager([existing])
+
+        try await manager.apply(SplitTunnelSettings(mode: .allowSelected, apps: ["com.apple.Safari"]))
+
+        withKnownIssue("an answer of nothing counts as the setting taken, so the proxy is not restarted") {
+            #expect(existing.stops == 1 && existing.starts == 1)
+        }
         #expect(existing.connectionStatus == .connected)
     }
 
@@ -157,8 +173,7 @@ struct SplitTunnelManagerTests {
         #expect(store.profiles.isEmpty, "a declined prompt saves no configuration")
     }
 
-    /// A launch leaves a running proxy as it is: it already has the saved setting, and restarting it crashed the
-    /// extension.
+    /// A launch leaves a running proxy as it is: it already has the saved setting.
     @Test(arguments: [NEVPNStatus.connected, .connecting, .reasserting])
     func theLaunchLeavesARunningProxyAlone(status: NEVPNStatus) async throws {
         defer { defaults.removePersistentDomain(forName: suiteName) }
