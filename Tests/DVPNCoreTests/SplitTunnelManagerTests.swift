@@ -91,8 +91,8 @@ struct SplitTunnelManagerTests {
         #expect(existing.connectionStatus == .connected)
     }
 
-    /// A running proxy that answers the message with nothing, instead of the message back, has not taken the change:
-    /// it is restarted, as one that does not answer at all is.
+    /// A running proxy that answers the message with nothing, instead of the message back, has not confirmed the
+    /// change: it is restarted, as one whose message fails is.
     @Test
     func aProxyThatAnswersNothingIsRestarted() async throws {
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -102,9 +102,23 @@ struct SplitTunnelManagerTests {
 
         try await manager.apply(SplitTunnelSettings(mode: .allowSelected, apps: ["com.apple.Safari"]))
 
-        withKnownIssue("an answer of nothing counts as the setting taken, so the proxy is not restarted") {
-            #expect(existing.stops == 1 && existing.starts == 1)
-        }
+        #expect(existing.messages == [SplitTunnelMessage.reloadSettings.data])
+        #expect(existing.stops == 1 && existing.starts == 1)
+        #expect(existing.connectionStatus == .connected)
+    }
+
+    /// So is one that answers other bytes: no bytes, a message the app does not know, or more than the message.
+    @Test(arguments: [Data(), Data([2]), Data([1, 1])])
+    func aProxyThatAnswersSomethingElseIsRestarted(answer: Data) async throws {
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let existing = FakeSplitTunnelProfile(providerBundleID: extensionID, status: .connected)
+        existing.messageAnswer = answer
+        let (manager, _) = makeManager([existing])
+
+        try await manager.apply(SplitTunnelSettings(mode: .allowSelected, apps: ["com.apple.Safari"]))
+
+        #expect(existing.messages == [SplitTunnelMessage.reloadSettings.data])
+        #expect(existing.stops == 1 && existing.starts == 1)
         #expect(existing.connectionStatus == .connected)
     }
 

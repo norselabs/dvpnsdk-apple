@@ -98,15 +98,25 @@ open class SplitTunnelProxyProvider: NETransparentProxyProvider, @unchecked Send
         if ExtensionLogFile.isWritten(after: reason) { ExtensionLogFile.dump() }
     }
 
-    /// The app's messages (`SplitTunnelMessage`): a setting change is read again here instead of restarting the proxy,
-    /// whose restarts crashed the extension.
+    /// The app's messages (`SplitTunnelMessage`): a setting change is read again here, and a restart is only the
+    /// fallback. The answer is the message itself, which tells `SplitTunnelManager` that the setting was read: an
+    /// override returns `super`'s answer for the messages it does not handle itself, as any other answer, nothing
+    /// included, restarts the proxy.
     override open nonisolated(nonsending) func handleAppMessage(_ messageData: Data) async -> Data? {
-        guard let message = SplitTunnelMessage(data: messageData) else { return nil }
-        switch message {
-        case .reloadSettings:
+        Self.answer(to: messageData) {
             let loaded = SplitTunnelSettingsStore.load()
             settings.withLock { $0 = loaded }
             logger.info("Split tunnel settings reloaded: \(loaded.mode.rawValue, privacy: .public), \(loaded.appsSelection, privacy: .public)")
+        }
+    }
+
+    /// The answer to one of the app's messages: the message itself once `reload` has run for a setting change, and
+    /// nothing for anything else.
+    static func answer(to messageData: Data, reload: () -> Void) -> Data? {
+        guard let message = SplitTunnelMessage(data: messageData) else { return nil }
+        switch message {
+        case .reloadSettings:
+            reload()
             return message.data
         }
     }

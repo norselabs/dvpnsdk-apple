@@ -79,9 +79,9 @@ public final class SplitTunnelManager {
         SplitTunnelSettingsStore.load(from: defaults)
     }
 
-    /// Saves the setting and makes the proxy follow it when enabled: a running proxy is told to read it again, a
-    /// stopped one is started; stopped when not. The first save of the proxy configuration shows the system's prompt;
-    /// a declined prompt leaves the setting as it was.
+    /// Saves the setting and makes the proxy follow it when enabled: a running proxy is told to read it again, and
+    /// restarted when its answer does not confirm that it did; a stopped one is started; stopped when not. The first
+    /// save of the proxy configuration shows the system's prompt; a declined prompt leaves the setting as it was.
     public func apply(_ settings: SplitTunnelSettings) async throws(SplitTunnelError) {
         guard isSupported else { throw .notSupported }
         let profile = settings.isEnabled ? try await prepareProfile() : nil
@@ -98,8 +98,7 @@ public final class SplitTunnelManager {
     }
 
     /// Starts the proxy when the saved setting is enabled; for the app's launch. A proxy that is up, or coming up, is
-    /// left alone: it runs with the saved setting, since `apply` restarts it for a new one. Restarting it at every
-    /// launch crashed the extension in the system's flow start-up, right after the stop.
+    /// left alone: it runs with the saved setting, since `apply` restarts it for a new one.
     public func startIfEnabled() async throws(SplitTunnelError) {
         guard isSupported, settings().isEnabled else { return }
         let profile = try await prepareProfile()
@@ -128,14 +127,21 @@ public final class SplitTunnelManager {
 // MARK: - Private
 
 private extension SplitTunnelManager {
-    /// A running proxy reads a new setting from a message; a restart would do the same at the
-    /// cost that crashed the extension, so it is only the fallback for a proxy that does not answer.
+    /// A running proxy reads a new setting from a message and answers with that message. A restart is only the
+    /// fallback, for a proxy that did not confirm the message: one whose message fails, or one that answers anything
+    /// else, nothing included, as a provider that does not know the message does. A proxy that never answers is not
+    /// timed out here.
     func follow(_ profile: any SplitTunnelProfile) async throws(SplitTunnelError) {
         if profile.connectionStatus == .connected {
+            let message = SplitTunnelMessage.reloadSettings
             do {
-                _ = try await profile.sendMessage(SplitTunnelMessage.reloadSettings.data)
-                logger.info("Split tunnel: the running proxy took the new setting")
-                return
+                let answer = try await profile.sendMessage(message.data)
+                if answer.flatMap(SplitTunnelMessage.init(data:)) == message {
+                    logger.info("Split tunnel: the running proxy took the new setting")
+                    return
+                }
+                let answered = answer == nil ? "nothing" : "something else"
+                logger.warning("Split tunnel: the running proxy answered the new setting with \(answered, privacy: .public), restarting it")
             } catch {
                 logger.warning("Split tunnel: the running proxy did not take the new setting, restarting it: \(error.logDescription, privacy: .public)")
             }

@@ -162,6 +162,8 @@ let package = Package(
             ]
         ),
         .testTarget(name: "DVPNProxyProviderCoreTests", dependencies: ["DVPNCoreKit", "DVPNProxyProviderCore"]),
+        // The split-tunnel provider's answers to the app's messages. Never starts the proxy.
+        .testTarget(name: "DVPNSplitTunnelProviderTests", dependencies: ["DVPNSplitTunnelCore", "DVPNSplitTunnelProvider"]),
         .testTarget(name: "WireGuardKitTests", dependencies: ["WireGuardKitTypes"], swiftSettings: [.swiftLanguageMode(.v5)]),
         // Links the real WireGuardKitGo macOS slice, in a bundle of its own, so the settings WireGuardKit's adapter hands
         // the system are built under `swift test`. Never starts the engine.
