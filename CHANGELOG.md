@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 
 ## Unreleased
 
+## 0.7.0 (2026-12-03)
+
 ### Added
 
 - `DirectFirstTransport(configuration:fallback:connectLimit:)`: sends each request to `configuration.backendURL` first,
