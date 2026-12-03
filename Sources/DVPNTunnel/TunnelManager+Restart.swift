@@ -18,13 +18,15 @@ extension TunnelManager {
     /// Returns once connected, as `start(from:)` does.
     ///
     /// Throws `.noStoredConfiguration`, and leaves the tunnel as it is, when nothing is stored to start it from: no
-    /// tunnel was started yet, or the system purged the configuration (tvOS may purge it from its caches).
+    /// tunnel was started yet, or the system purged the configuration (tvOS may purge it from its caches). Otherwise,
+    /// cancelled or stopped before it stops the running tunnel, it throws `.cancelled` and leaves the tunnel as it is.
     public func restart() async throws(TunnelsServiceError) {
         try await inStartTurn { () async throws(TunnelsServiceError) in
             let service = try await loadService()
             guard let tunnel = service.tunnels.last, let stored = storedStart(of: tunnel) else {
                 throw .noStoredConfiguration
             }
+            guard !isStartCancelled else { throw .cancelled }
             await service.startDeactivationOfActiveTunnel()
 
             switch stored {
