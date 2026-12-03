@@ -21,8 +21,9 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
   another endpoint. Each send of it gets a fresh connection, so a pooled one the server already closed cannot take its
   first bytes and then fail it.
 - `TunnelsServiceError.cancelled`: cancelling the task of `TunnelManager.start(from:)` or `restart()`, or calling
-  `stop()` while one runs, ends it with this error. What the start began is stopped, on-demand is turned off, and
-  no error is sent on `events()`. A `switch` over `TunnelsServiceError` must handle the new case.
+  `stop()` while one runs or waits for its turn, ends it with this error. What the start began is stopped, on-demand
+  is turned off, and no error is sent on `events()`; a restart ended before it stopped the running tunnel leaves that
+  tunnel as it is. A `switch` over `TunnelsServiceError` must handle the new case.
 - `TunnelManager.connectedDate()`: when the running connection connected, by the extension's own clock; nil while
   the tunnel is not connected. The system's date moves later by the time the device slept since the connect, so it
   is used only for an extension from an earlier version, which gives no start of its own within a second. A subclass
@@ -50,8 +51,8 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 
 ### Changed
 
-- Cancelling the task of `TunnelManager.start(from:)` or `restart()`, or calling `stop()` while one runs, now ends it
-  with `TunnelsServiceError.cancelled` instead of a failure, and stops what it began.
+- Cancelling the task of `TunnelManager.start(from:)` or `restart()`, or calling `stop()` while one runs or waits for
+  its turn, now ends it with `TunnelsServiceError.cancelled` instead of a failure, and stops what it began.
 - `TunnelManager` runs one start at a time: `start(from:)` and `restart()` begin once the start before them has ended,
   its cleanup included.
 - `NodeCatalogClient.servers` returns a city's first 100 servers, the first page of `cityServers`; it asked for no

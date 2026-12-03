@@ -340,11 +340,12 @@ extension MirroredTransport {
                 isPrimaryAsked = true
                 return .askPrimary
             }
-            // A request sent at most once that this mirror may have goes nowhere else.
+            // A request sent at most once that this mirror may have goes nowhere else. A spoofed mirror's own error never
+            // leaves the transport (`isNoMirrorAnswer`): the request ends as a lost connection.
             guard request.canBeSentAgain(after: mirrorProgress.mayHaveLeft) else {
                 log.error("send [\(path, privacy: .public)] mirror failed (\(described, privacy: .public)) after it may have had the request — not sent again")
                 mirror = .done
-                throw error
+                throw MirroredTransport.isNoMirrorAnswer(error) ? APIError.unreachable(.networkConnectionLost) : error
             }
             if MirroredTransport.isHardFailure(error), !hasDroppedAMirror {
                 log.notice("send [\(path, privacy: .public)] mirror hard-failed (\(described, privacy: .public)) — looking up another")

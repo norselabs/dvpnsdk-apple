@@ -39,9 +39,13 @@ public final class TunnelManager {
     let broadcaster = EventBroadcaster<TunnelEvent>(initial: .status(.disconnected))
     /// The start that holds its turn, which `stop()` ends; nil between starts.
     private var currentStart: StartTurn?
+    /// How many `stop()` calls came so far: a start that a stop came after while it waited for its turn is stopped.
+    private var stopCount = 0
     /// A start holds its turn, cleanup included; the starts waiting for theirs, in order.
     private var isStartRunning = false
     private var startsWaiting: [CheckedContinuation<Void, Never>] = []
+    /// How many starts wait for their turn; a test waits for one to queue.
+    var startsWaitingCount: Int { startsWaiting.count }
     /// How a start checks its node's host (`NodeAddress.check`); a test holds it to stop a start during the check.
     var checkNodeAddress: @Sendable (String) async -> NodeAddress.Check = { await NodeAddress.check($0) }
 
@@ -123,8 +127,8 @@ public extension TunnelManager {
     /// for the WireGuard family, once the first handshake is seen).
     ///
     /// One start runs at a time: a start begins once the one before it has ended. Cancelling the calling task, or a
-    /// `stop()` while the start runs, ends it with `.cancelled`: what it began is stopped, on-demand is turned off, and
-    /// no error is sent on `events()`.
+    /// `stop()` while the start runs or waits for its turn, ends it with `.cancelled`: what it began is stopped,
+    /// on-demand is turned off, and no error is sent on `events()`.
     func start(from credentials: ConnectionCredentials) async throws(TunnelsServiceError) {
         try await inStartTurn { () async throws(TunnelsServiceError) in
             guard !isStartCancelled else { throw .cancelled }
@@ -143,10 +147,11 @@ public extension TunnelManager {
         }
     }
 
-    /// Disables on-demand and stops the managed tunnel. Returns once it is disconnected. A start under way ends with
-    /// `.cancelled`.
+    /// Disables on-demand and stops the managed tunnel. Returns once it is disconnected. A start under way, or waiting
+    /// for its turn, ends with `.cancelled`.
     func stop() async throws(TunnelsServiceError) {
         currentStart?.isStopped = true
+        stopCount += 1
         let service = try await loadService()
         await service.startDeactivationOfActiveTunnel()
     }
@@ -497,9 +502,10 @@ extension TunnelManager {
     }
 
     /// Runs `body` once the start before it has ended, cleanup included, so a stop that ends a cancelled start never
-    /// reaches the next one's tunnel.
+    /// reaches the next one's tunnel. A `stop()` that came while it waited marks its turn stopped.
     func inStartTurn(_ body: () async throws(TunnelsServiceError) -> Void) async throws(TunnelsServiceError) {
         if Self.heldTurn != nil { return try await body() }
+        let stopsBefore = stopCount
         while isStartRunning {
             await withCheckedContinuation { startsWaiting.append($0) }
         }
@@ -510,6 +516,7 @@ extension TunnelManager {
         }
 
         let turn = StartTurn()
+        turn.isStopped = stopCount != stopsBefore
         currentStart = turn
         defer { if currentStart === turn { currentStart = nil } }
         do {

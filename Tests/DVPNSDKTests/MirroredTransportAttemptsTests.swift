@@ -474,7 +474,8 @@ extension MirroredTransportAttemptsTests {
     }
 
     /// A mirror that fails hard after it may have had a request sent at most once gives way to no other mirror, and an
-    /// SNI mirror's failure to the primary neither; one whose connection never came up still does.
+    /// SNI mirror's failure to the primary neither: it ends as a lost connection, as no SNI error leaves the transport.
+    /// One whose connection never came up still gives way.
     @Test
     func aMirrorFailureAfterItMayHaveHadARequestSentAtMostOnceEndsIt() throws {
         var hardFailure = mirrorFirst(Self.once)
@@ -486,7 +487,8 @@ extension MirroredTransportAttemptsTests {
         var sniFailure = mirrorFirst(Self.once)
         _ = try sniFailure.step(after: .mirrorReady(Self.mirror))
         sniFailure.mirrorProgress.markRequestBegan()
-        #expect(throws: SNISpoofTransport.TransportError.self) { try sniFailure.step(after: .mirror(.failure(lost))) }
+        let lostConnection = APIError.unreachable(.networkConnectionLost)
+        #expect(throws: lostConnection) { try sniFailure.step(after: .mirror(.failure(lost))) }
 
         var neverConnected = mirrorFirst(Self.once)
         _ = try neverConnected.step(after: .mirrorReady(Self.mirror))
