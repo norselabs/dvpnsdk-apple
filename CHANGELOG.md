@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 
 ## Unreleased
 
+## 0.8.0 (2026-12-04)
+
 ### Removed
 
 - `DNSServerType.quad9`. Quad9 refuses every lookup that leaves through an exit in France (extended DNS error 18,
