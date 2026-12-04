@@ -24,8 +24,10 @@ enum CertificatePin {
 
 /// One TLS handshake with a node, accepting any certificate, that reports the pin of the leaf certificate
 /// the node presented. Runs inside the tunnel extension right before Xray-core dials the same node, and
-/// mirrors what Xray's outbound sends (SNI, ALPN h2 + http/1.1, TLS 1.2+) so a server that serves several
-/// certificates presents the same one to both.
+/// sends what Xray's outbound sends (SNI, TLS 1.2+) so a server that serves several certificates presents the
+/// same one to both. It offers ALPN h2 + http/1.1, the list Xray's fingerprint sends for gRPC and TCP; for
+/// WebSocket and HTTPUpgrade Xray offers http/1.1 alone, which changes the protocol the server picks, not
+/// the certificate a server chooses by SNI.
 public enum TLSLeafProbe {
     /// The SDK writes no user text: `description` is for the log.
     public enum Error: Swift.Error, Equatable, Sendable, CustomStringConvertible {

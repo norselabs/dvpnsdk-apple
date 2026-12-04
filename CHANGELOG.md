@@ -5,6 +5,26 @@ versions follow [Semantic Versioning](https://semver.org); until 1.0.0 a minor v
 
 ## Unreleased
 
+### Removed
+
+- `DNSServerType.quad9`. Quad9 refuses every lookup that leaves through an exit in France (extended DNS error 18,
+  "Service unavailable due to French legal constraints"), over DNS over HTTPS too, so names fail to resolve through any
+  exit there. A `switch` over `DNSServerType` loses the case, and a stored raw value `"quad9"` no longer decodes. Resolvers
+  that are all Quad9's (9.9.9.9, 149.112.112.112), in any configuration, such as the proxy engines' list or a
+  WireGuard profile's DNS line an earlier version stored, count as the default provider's, so the tunnel looks names
+  up at Cloudflare over HTTPS rather than at Quad9 in plain DNS. `SplitTunnelTraffic.excluded` no longer keeps Quad9's
+  two addresses in the tunnel.
+
+### Fixed
+
+- Xray and V2Ray connections over WebSocket with TLS carry no traffic on a node that picks h2 when it is offered: the
+  configuration offered ALPN h2 and http/1.1, a list Xray-core keeps for a WebSocket handshake, so such a node picks h2
+  and the WebSocket upgrade fails. `StreamSettings.TLS.alpn` is now optional and nil by default, so
+  no ALPN is sent and Xray-core picks each transport's own (http/1.1 for WebSocket and HTTPUpgrade, the fingerprint's
+  list for gRPC and TCP). Code that read `alpn` as an array reads an optional now. A stored configuration whose `alpn`
+  is exactly h2 and http/1.1, the earlier default, decodes with none, so a system start or a restart from it gets the
+  fix too. A configuration this version stores has no `alpn` key when it is nil, which 0.7.0 cannot decode.
+
 ## 0.7.0 (2026-12-03)
 
 ### Added

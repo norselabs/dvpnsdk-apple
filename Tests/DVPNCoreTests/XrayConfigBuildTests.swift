@@ -54,6 +54,7 @@ struct XrayConfigBuildTests {
         #expect(tlsSettings["serverName"] as? String == "192.0.2.10")
         #expect(tlsSettings["allowInsecure"] == nil, "removed in Xray-core 26.x; must never be emitted")
         #expect(tlsSettings["pinnedPeerCertSha256"] == nil)
+        #expect(tlsSettings["alpn"] == nil, "Xray-core picks each transport's own; h2 breaks a WebSocket handshake")
 
         #expect(json["routing"] != nil)
         // Xray's own log is off: it names the destinations the user visits.

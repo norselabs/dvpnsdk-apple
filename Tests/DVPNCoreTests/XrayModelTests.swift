@@ -60,6 +60,21 @@ struct XrayModelTests {
         #expect(try JSONDecoder().decode(XTransport.self, from: Data("{\"network\":\"xhttp\"}".utf8)) == .xhttp(.init()))
     }
 
+    /// TLS settings an earlier version stored, with its default ALPN of h2 and http/1.1, read back with none, so a
+    /// system start or a restart from them dials a WebSocket node with http/1.1 alone. Another stored list stays.
+    @Test
+    func storedDefaultALPNReadsAsNone() throws {
+        let stored = Data("""
+        {"security":"tls","settings":{"serverName":"","alpn":["h2","http/1.1"],"fingerprint":"chrome",\
+        "pinnedPeerCertSha256":"\(TestFixtures.selfSignedPin)"}}
+        """.utf8)
+        let security = try JSONDecoder().decode(XSecurity.self, from: stored)
+        #expect(security == .tls(StreamSettings.TLS(pinnedPeerCertSha256: TestFixtures.selfSignedPin)))
+
+        let chosen = Data(#"{"security":"tls","settings":{"serverName":"","alpn":["http/1.1"],"fingerprint":"chrome"}}"#.utf8)
+        #expect(try JSONDecoder().decode(XSecurity.self, from: chosen) == .tls(StreamSettings.TLS(alpn: [.http1_1])))
+    }
+
     @Test
     func transportRoundTripsForEveryNetwork() throws {
         for network in XNetwork.allCases {

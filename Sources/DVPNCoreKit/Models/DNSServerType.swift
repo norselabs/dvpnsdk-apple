@@ -10,7 +10,6 @@ import Foundation
 public enum DNSServerType: String, CaseIterable, Sendable {
     case cloudflare
     case google
-    case quad9
 
     public var address: String {
         switch self {
@@ -18,10 +17,15 @@ public enum DNSServerType: String, CaseIterable, Sendable {
             return "1.1.1.1, 1.0.0.1"
         case .google:
             return "8.8.8.8, 8.8.4.4"
-        case .quad9:
-            return "9.9.9.9, 149.112.112.112"
         }
     }
+
+    /// Quad9's resolvers. Quad9 is no longer a provider here: it refuses every lookup that leaves through an exit in
+    /// France (extended DNS error 18, "Service unavailable due to French legal constraints"), over plain DNS, TLS and
+    /// HTTPS alike, so names fail to resolve through any exit there. What an earlier version stored can still name them
+    /// (the proxy engines' resolvers, a WireGuard profile) until the host app connects again, so they count as the
+    /// default provider's.
+    static let removedQuad9Addresses: Set<String> = ["9.9.9.9", "149.112.112.112"]
 
     public var addresses: [String] {
         address.splitToArray(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -37,12 +41,17 @@ public enum DNSServerType: String, CaseIterable, Sendable {
     }
 
     /// The provider `servers` belong to: each of them is one of its resolvers. Nil for no server, and for servers that
-    /// are not one provider's, as a configuration of an app's own making can name.
+    /// are not one provider's, as a configuration of an app's own making can name. Quad9's resolvers, stored before
+    /// it was removed, belong to the default provider (`removedQuad9Addresses`).
     package init?(servers: [String]) {
-        guard !servers.isEmpty, let provider = Self.allCases.first(where: { servers.allSatisfy($0.addresses.contains) }) else {
+        guard !servers.isEmpty else { return nil }
+        if let provider = Self.allCases.first(where: { servers.allSatisfy($0.addresses.contains) }) {
+            self = provider
+        } else if servers.allSatisfy(Self.removedQuad9Addresses.contains) {
+            self = .default
+        } else {
             return nil
         }
-        self = provider
     }
 }
 

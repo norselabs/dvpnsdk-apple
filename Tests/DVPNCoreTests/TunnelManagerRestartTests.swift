@@ -49,9 +49,9 @@ struct TunnelManagerRestartTests {
             called: "WireGuard"
         )
 
-        let restarted = TunnelManager.configuration(stored, withDNS: .quad9)
+        let restarted = TunnelManager.configuration(stored, withDNS: .google)
 
-        #expect(restarted.interface.dns.map(\.stringRepresentation) == ["9.9.9.9", "149.112.112.112"])
+        #expect(restarted.interface.dns.map(\.stringRepresentation) == ["8.8.8.8", "8.8.4.4"])
         #expect(restarted.interface.dnsSearch.isEmpty)
         var expected = stored.interface
         expected.dns = restarted.interface.dns

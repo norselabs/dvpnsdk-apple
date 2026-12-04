@@ -13,16 +13,21 @@ public struct StreamSettings: Codable, Sendable, Equatable {
     /// Xray-core 26.x removed `allowInsecure`; certificate trust is expressed either by a valid
     /// chain for `serverName`, by pinning (`pinnedPeerCertSha256`, hex SHA-256 of the leaf certificate) or by
     /// verifying the chain against another name (`verifyPeerCertByName`).
+    ///
+    /// `alpn` is nil by default, so the configuration sends none and Xray-core picks each transport's own: http/1.1 for
+    /// WebSocket and HTTPUpgrade, the fingerprint's list (h2 first) for gRPC and TCP. Xray-core forces http/1.1 on a
+    /// WebSocket handshake unless the list is exactly h2 and http/1.1, which it keeps; a node that then picks h2
+    /// answers the WebSocket upgrade in HTTP/2, and the tunnel carries nothing.
     public struct TLS: Codable, Sendable, Equatable {
         public var serverName: String = ""
-        public var alpn: [ALPN] = ALPN.allCases
+        public var alpn: [ALPN]?
         public var fingerprint: Fingerprint = .chrome
         public var pinnedPeerCertSha256: String?
         public var verifyPeerCertByName: String?
 
         public init(
             serverName: String = "",
-            alpn: [ALPN] = ALPN.allCases,
+            alpn: [ALPN]? = nil,
             fingerprint: Fingerprint = .chrome,
             pinnedPeerCertSha256: String? = nil,
             verifyPeerCertByName: String? = nil
@@ -32,6 +37,22 @@ public struct StreamSettings: Codable, Sendable, Equatable {
             self.fingerprint = fingerprint
             self.pinnedPeerCertSha256 = pinnedPeerCertSha256
             self.verifyPeerCertByName = verifyPeerCertByName
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case serverName, alpn, fingerprint, pinnedPeerCertSha256, verifyPeerCertByName
+        }
+
+        /// A stored `alpn` of exactly h2 and http/1.1, the default an earlier version saved, reads as nil: a system
+        /// start or a restart reuses the stored configuration, and that list breaks a WebSocket handshake.
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            serverName = try container.decode(String.self, forKey: .serverName)
+            let alpn = try container.decodeIfPresent([ALPN].self, forKey: .alpn)
+            self.alpn = alpn == [.h2, .http1_1] ? nil : alpn
+            fingerprint = try container.decode(Fingerprint.self, forKey: .fingerprint)
+            pinnedPeerCertSha256 = try container.decodeIfPresent(String.self, forKey: .pinnedPeerCertSha256)
+            verifyPeerCertByName = try container.decodeIfPresent(String.self, forKey: .verifyPeerCertByName)
         }
     }
 

@@ -55,6 +55,23 @@ struct XrayNodeSelectionTests {
         #expect(tls["allowInsecure"] == nil)
     }
 
+    /// A VLESS over WebSocket inbound with a pinned self-signed certificate: the configuration names no ALPN, so
+    /// Xray-core offers http/1.1 alone for the WebSocket handshake. With h2 and http/1.1 offered, Xray-core keeps both,
+    /// a node that picks h2 answers the upgrade in HTTP/2, and the WebSocket upgrade fails.
+    @Test
+    func aWebSocketTLSInboundNamesNoALPN() throws {
+        let node = XrayNodeEndpoint(host: "h", inbounds: [
+            XrayInbound(port: 41001, proxyProtocol: .vless, transport: .websocket, security: .tls, tlsPin: pin),
+        ])
+        let model = try XrayNodeSelection.model(for: node, uuid: uuid)
+        let stream = try #require(try model.proxyOutbound()["streamSettings"] as? [String: Any])
+        #expect(stream["network"] as? String == "ws")
+        let tls = try #require(stream["tlsSettings"] as? [String: Any])
+        #expect(tls["alpn"] == nil)
+        #expect(tls["fingerprint"] as? String == "chrome")
+        #expect(tls["pinnedPeerCertSha256"] as? String == pin)
+    }
+
     /// The SDK decodes such inbounds as sent; they can never verify, so they are not candidates.
     @Test
     func unverifiableInboundsAreSkipped() throws {

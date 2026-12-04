@@ -18,7 +18,6 @@ struct DNSOverHTTPSTests {
     @Test(arguments: [
         (DNSServerType.cloudflare, "1.0.0.1", "https://1.0.0.1/dns-query"),
         (DNSServerType.google, "8.8.4.4", "https://8.8.4.4/dns-query"),
-        (DNSServerType.quad9, "149.112.112.112", "https://149.112.112.112/dns-query"),
     ])
     func eachAddressHasItsURL(provider: DNSServerType, address: String, url: String) {
         #expect(provider.dnsOverHTTPSURL(at: address) == url)
@@ -32,8 +31,25 @@ struct DNSOverHTTPSTests {
         #expect(DNSServerType(servers: [provider.addresses[1]]) == provider)
     }
 
+    /// Quad9's resolvers, as an earlier version stored them (the proxy engines' list, a WireGuard profile's DNS line),
+    /// name the default provider, so the tunnel looks names up at Cloudflare over HTTPS: Quad9 refuses every lookup
+    /// from an exit in France.
+    @Test(arguments: [["9.9.9.9", "149.112.112.112"], ["149.112.112.112", "9.9.9.9"], ["9.9.9.9"]])
+    func quad9sResolversNameTheDefaultProvider(servers: [String]) throws {
+        let defaults = try freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(DNSServerType(servers: servers) == .cloudflare)
+        let settings = try #require(DNSServerType.dnsOverHTTPSSettings(servers: servers, in: defaults))
+        #expect(settings.servers == ["1.1.1.1"])
+        #expect(settings.serverURL?.absoluteString == "https://1.1.1.1/dns-query")
+    }
+
     /// No server, a server of no provider, and servers of two providers belong to none.
-    @Test(arguments: [[], ["203.0.113.53"], ["1.1.1.1", "203.0.113.53"], ["1.1.1.1", "8.8.8.8"], ["1.1.1.1 "]])
+    @Test(arguments: [
+        [], ["203.0.113.53"], ["1.1.1.1", "203.0.113.53"], ["1.1.1.1", "8.8.8.8"], ["1.1.1.1 "], ["9.9.9.9", "8.8.8.8"],
+        ["9.9.9.10"],
+    ])
     func otherServersNameNoProvider(servers: [String]) throws {
         let defaults = try freshDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
